@@ -1,0 +1,62 @@
+name: Render Med Pro sample (g634)
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'sample/**'
+      - '.github/workflows/render-sample.yml'
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install system tools and Arabic fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core
+      - name: Install Python voice tools
+        run: pip install -q edge-tts faster-whisper
+      - name: Generate Arabic voiceover with word timings
+        working-directory: sample
+        run: python3 tts.py
+      - name: ASR voice gate (report)
+        working-directory: sample
+        continue-on-error: true
+        run: python3 verify_voice.py
+      - name: Install Chrome renderer
+        working-directory: sample
+        run: npm install --no-fund --no-audit
+      - name: Render frames
+        working-directory: sample
+        run: node render.mjs
+      - name: Encode MP4 1080x1920
+        working-directory: sample
+        run: |
+          mkdir -p renders
+          ffmpeg -y -loglevel error -framerate 30 -i frames/f%05d.png -i data/mix.wav \
+            -c:v libx264 -pix_fmt yuv420p -r 30 -crf 18 -preset medium \
+            -c:a aac -b:a 192k -shortest -movflags +faststart \
+            renders/g634-inside-out-sample.mp4
+          ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate \
+            -show_entries format=duration,size -of default=noprint_wrappers=1 \
+            renders/g634-inside-out-sample.mp4 | tee renders/ffprobe.txt
+          ffmpeg -y -loglevel error -i renders/g634-inside-out-sample.mp4 \
+            -vf "fps=1/4,scale=270:480,tile=4x3" -frames:v 1 renders/contact-sheet.jpg
+      - name: Upload sample artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: g634-inside-out-sample
+          path: |
+            sample/renders/g634-inside-out-sample.mp4
+            sample/renders/contact-sheet.jpg
+            sample/renders/ffprobe.txt
+            sample/data/timings.json
+            sample/data/voice-report.json
+          retention-days: 14
