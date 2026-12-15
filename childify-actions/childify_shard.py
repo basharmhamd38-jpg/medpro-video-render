@@ -9,6 +9,21 @@ Per frame, for each detected face:
   * skin smoothed inside the face ellipse, rosy cheeks added
 Clothes, background and audio are untouched. No face -> frame passes through.
 Optional cartoonize pass (OpenCV stylization + edges) after childify.
+
+Modes:
+  warp  fast OpenCV warp (default)
+  sam   quality: SAM (yuval-alaluf/SAM, MIT) StyleGAN age transformation,
+        identity-preserving. Per-face target age maps apparent age (OpenCV
+        age-net) linearly into [--age-min, --age-max] (default 5..13):
+        apparent 20 -> age_min, apparent 70 -> age_max, clamped, so young
+        characters become ~5-6 and elders ~12-13, relative age differences
+        preserved. --age-min == --age-max keeps the fixed --target-age
+        override for every face. Runs in-runner on CPU: clone of SAM
+        + sam_ffhq_aging.pt checkpoint + dlib 68-landmark FFHQ alignment,
+        transformed face blended back with a feathered mask so clothes,
+        background and hair edges stay original. --keyframe-every N runs SAM
+        only every Nth frame and re-warps the cached face onto the moving
+        head in between, making CPU feasible.
 """
 import argparse
 import json
@@ -54,7 +69,8 @@ class FaceTracker:
         base = cv2.data.haarcascades
         self.face = cv2.CascadeClassifier(base + "haarcascade_frontalface_default.xml")
         self.eye = cv2.CascadeClassifier(base + "haarcascade_eye.xml")
-        self.tracks = []  # list of dicts {box: np.array float, eyes: [...], miss: int}
+        self.tracks = []  # list of dicts {id, box: np.array float, eyes: [...], miss: int}
+        self.next_id = 0
 
     def update(self, frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -88,7 +104,9 @@ class FaceTracker:
                 tr["miss"] = 0
                 used.add(best)
             else:
-                self.tracks.append({"box": box, "eyes": [], "miss": 0})
+                self.tracks.append({"id": self.next_id, "box": box,
+                                    "eyes": [], "miss": 0})
+                self.next_id += 1
                 used.add(len(self.tracks) - 1)
         for i, tr in enumerate(self.tracks):
             if i not in used:
@@ -185,6 +203,237 @@ def childify_frame(frame, tracks):
     return out
 
 
+# ---------------------------------------------------------------- age map
+def map_target_age(apparent_age, age_min, age_max, target_age):
+    """Apparent age -> child target age, preserving relative age order.
+
+    Linear: apparent 20 -> age_min, apparent 70 -> age_max, clamped at both
+    ends (apparent <=20 gives age_min, >=70 gives age_max). When
+    age_min == age_max the fixed target_age override wins for every face.
+    """
+    if age_min == age_max:
+        return float(target_age)
+    t = (float(apparent_age) - 20.0) / 50.0
+    t = min(1.0, max(0.0, t))
+    return float(age_min + t * (age_max - age_min))
+
+
+class AgeEstimator:
+    """OpenCV age-net (Levi & Hassner Caffe model, Adience) apparent age.
+
+    Files are downloaded in-runner by the workflow. Output is 8 age-bucket
+    probabilities; apparent age = probability-weighted bucket midpoints.
+    Any load/inference failure returns None (caller falls back to the
+    age-range midpoint) so a missing model never breaks the render.
+    """
+
+    BUCKETS = [(0, 2), (4, 6), (8, 12), (15, 20),
+               (25, 32), (38, 43), (48, 53), (60, 100)]
+    MIDPOINTS = np.array([(a + b) / 2.0 for a, b in BUCKETS],
+                         dtype=np.float64)
+    MEAN = (78.4263377603, 87.7689143744, 114.895847746)
+
+    def __init__(self, proto, model):
+        self.net = None
+        try:
+            if os.path.isfile(proto) and os.path.isfile(model):
+                self.net = cv2.dnn.readNetFromCaffe(proto, model)
+                print(f"age-net loaded: {model}", flush=True)
+            else:
+                print(f"age-net files missing ({proto}, {model}); "
+                      "using age-range midpoint", flush=True)
+        except Exception as exc:
+            print(f"age-net load failed: {exc}; using midpoint",
+                  flush=True)
+            self.net = None
+
+    def estimate(self, face_bgr):
+        """Apparent age in years for a face crop, or None on failure."""
+        if self.net is None or face_bgr is None or face_bgr.size == 0:
+            return None
+        try:
+            blob = cv2.dnn.blobFromImage(face_bgr, 1.0, (227, 227),
+                                         self.MEAN, swapRB=False)
+            self.net.setInput(blob)
+            probs = self.net.forward().flatten().astype(np.float64)
+            if probs.size != len(self.BUCKETS) or probs.sum() <= 0:
+                return None
+            probs = probs / probs.sum()
+            return float(probs @ self.MIDPOINTS)
+        except Exception:
+            return None
+
+
+# ---------------------------------------------------------------- SAM mode
+class SamChildifier:
+    """SAM age transformation (target_age years) per face, CPU, in-runner.
+
+    Alignment: dlib 68 landmarks -> FFHQ-style quad warp to 256x256 (SAM
+    input). Output face is inverse-warped into the original frame and blended
+    with a feathered elliptical mask (hairline/clothes/background original).
+    Keyframes: SAM runs every `keyframe_every` frames per track; in between
+    the cached aligned output is re-warped with the current head quad.
+    """
+
+    def __init__(self, sam_dir, checkpoint, landmarks, target_age,
+                 keyframe_every=5, age_min=5.0, age_max=13.0,
+                 age_proto="pretrained_models/age_deploy.prototxt",
+                 age_model="pretrained_models/age_net.caffemodel"):
+        import dlib
+        import torch
+        sys.path.insert(0, os.path.abspath(sam_dir))
+        from models.psp import pSp  # SAM repo module
+        self.torch = torch
+        self.target_age = float(target_age)
+        self.age_min = float(age_min)
+        self.age_max = float(age_max)
+        # fixed override when the range collapses; else per-face mapping
+        self.age_estimator = (None if self.age_min == self.age_max
+                              else AgeEstimator(age_proto, age_model))
+        self.age_estimates = {}  # track id -> [apparent ages], locks at 3
+        self.keyframe_every = max(1, int(keyframe_every))
+        self.detector = dlib.get_frontal_face_detector()
+        self.predictor = dlib.shape_predictor(landmarks)
+        ckpt = torch.load(checkpoint, map_location="cpu")
+        opts = ckpt.get("opts") if isinstance(ckpt, dict) else None
+        if opts is None:
+            from argparse import Namespace
+            opts = Namespace(checkpoint_path=checkpoint, device="cpu",
+                             resize_outputs=True, input_nc=4,
+                             stylegan_size=1024, n_styles=18,
+                             encoder_type="GradualStyleEncoder",
+                             start_from_latent_avg=True,
+                             learn_in_w=False, output_size=256)
+        else:
+            opts.checkpoint_path = checkpoint
+            opts.device = "cpu"
+            opts.resize_outputs = True
+        self.net = pSp(opts)
+        self.net.eval()
+        for p in self.net.parameters():
+            p.requires_grad = False
+        self.cache = {}  # track id -> aligned output face (256x256 BGR)
+        self.frame_idx = 0
+        if self.age_min == self.age_max:
+            age_desc = f"fixed target_age={self.target_age}"
+        else:
+            age_desc = (f"age range {self.age_min:g}-{self.age_max:g} "
+                        "(apparent 20->min, 70->max)")
+        print(f"SAM loaded: {age_desc} "
+              f"keyframe_every={self.keyframe_every}", flush=True)
+
+    def _landmarks(self, frame, box):
+        import dlib
+        x, y, bw, bh = [int(v) for v in box]
+        rect = dlib.rectangle(max(x, 0), max(y, 0), x + bw, y + bh)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        shape = self.predictor(gray, rect)
+        return np.array([[shape.part(i).x, shape.part(i).y]
+                         for i in range(68)], dtype=np.float64)
+
+    @staticmethod
+    def _quad(lm):
+        """FFHQ alignment quad (source coords) from 68 landmarks."""
+        eye_l = lm[36:42].mean(axis=0)
+        eye_r = lm[42:48].mean(axis=0)
+        eye_avg = (eye_l + eye_r) / 2.0
+        mouth_avg = (lm[48:54].mean(axis=0) + lm[54:60].mean(axis=0)) / 2.0
+        eye_to_eye = eye_r - eye_l
+        eye_to_mouth = mouth_avg - eye_avg
+        x = eye_to_eye - np.flipud(eye_to_mouth) * [-1, 1]
+        x /= max(np.hypot(*x), 1e-6)
+        x *= max(np.hypot(*eye_to_eye) * 2.0, np.hypot(*eye_to_mouth) * 1.8)
+        y = np.flipud(x) * [-1, 1]
+        c = eye_avg + eye_to_mouth * 0.1
+        quad = np.stack([c - x - y, c - x + y, c + x + y, c + x - y])
+        return quad.astype(np.float32)
+
+    def _target_age_for(self, tid, aligned_bgr):
+        """Child target age for one track from its apparent age.
+
+        Estimates accumulate per track and lock at 3 samples (median), so a
+        character keeps one consistent child age across the scene. Missing
+        age-net / failed estimate falls back to the range midpoint.
+        """
+        if self.age_min == self.age_max:
+            return self.target_age
+        samples = self.age_estimates.setdefault(tid, [])
+        if len(samples) < 3 and self.age_estimator is not None:
+            apparent = self.age_estimator.estimate(aligned_bgr)
+            if apparent is not None:
+                samples.append(apparent)
+        if samples:
+            apparent = float(np.median(samples))
+            target = map_target_age(apparent, self.age_min, self.age_max,
+                                    self.target_age)
+            if len(samples) == 1:
+                print(f"track {tid}: apparent ~{apparent:.0f} -> "
+                      f"child age {target:.1f}", flush=True)
+            return target
+        return (self.age_min + self.age_max) / 2.0
+
+    def _run_sam(self, aligned_bgr, target_age):
+        torch = self.torch
+        rgb = cv2.cvtColor(aligned_bgr, cv2.COLOR_BGR2RGB).astype(np.float32)
+        img = torch.from_numpy(rgb).permute(2, 0, 1) / 127.5 - 1.0
+        age = torch.full((1, 256, 256), float(target_age) / 100.0)
+        inp = torch.cat((img, age), dim=0).unsqueeze(0)
+        with torch.no_grad():
+            out = self.net(inp, randomize_noise=False, resize=True)
+        if isinstance(out, (tuple, list)):
+            out = out[0]
+        arr = out[0].detach().cpu().numpy()  # 3xHxW in [-1,1]
+        arr = np.clip((arr + 1.0) * 127.5, 0, 255).astype(np.uint8)
+        rgb_out = np.transpose(arr, (1, 2, 0))
+        bgr = cv2.cvtColor(rgb_out, cv2.COLOR_RGB2BGR)
+        return cv2.resize(bgr, (256, 256), interpolation=cv2.INTER_AREA)
+
+    def process(self, frame, tracks):
+        self.frame_idx += 1
+        h, w = frame.shape[:2]
+        dst = np.array([[0, 0], [0, 255], [255, 255], [255, 0]],
+                       dtype=np.float32)
+        # feathered ellipse mask in aligned space (keeps hair edges original)
+        mask_al = np.zeros((256, 256), dtype=np.float32)
+        cv2.ellipse(mask_al, (128, 138), (92, 108), 0, 0, 360, 1.0, -1)
+        mask_al = cv2.GaussianBlur(mask_al, (0, 0), sigmaX=14)
+        out = frame.astype(np.float32)
+        for tr in tracks:
+            try:
+                lm = self._landmarks(frame, tr["box"])
+            except Exception:
+                continue
+            quad = self._quad(lm)
+            m_fwd = cv2.getPerspectiveTransform(quad, dst)
+            m_inv = cv2.getPerspectiveTransform(dst, quad)
+            tid = tr["id"]
+            if (tid not in self.cache
+                    or self.frame_idx % self.keyframe_every == 0):
+                aligned = cv2.warpPerspective(frame, m_fwd, (256, 256),
+                                              flags=cv2.INTER_LINEAR,
+                                              borderMode=cv2.BORDER_REPLICATE)
+                try:
+                    target = self._target_age_for(tid, aligned)
+                    self.cache[tid] = self._run_sam(aligned, target)
+                except Exception as exc:  # keep original face on failure
+                    print(f"SAM failed track {tid}: {exc}", flush=True)
+                    continue
+            face = self.cache[tid]
+            warped = cv2.warpPerspective(face, m_inv, (w, h),
+                                         flags=cv2.INTER_LINEAR,
+                                         borderMode=cv2.BORDER_CONSTANT)
+            mask = cv2.warpPerspective(mask_al, m_inv, (w, h),
+                                       flags=cv2.INTER_LINEAR,
+                                       borderMode=cv2.BORDER_CONSTANT)
+            m = np.clip(mask, 0, 1)[:, :, None]
+            out = out * (1 - m) + warped.astype(np.float32) * m
+        live = {tr["id"] for tr in tracks}
+        self.cache = {k: v for k, v in self.cache.items() if k in live}
+        self.age_estimates = {k: v for k, v in self.age_estimates.items()
+                              if k in live}
+        return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def cartoonize(frame):
     styled = cv2.stylization(frame, sigma_s=60, sigma_r=0.45)
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -206,8 +455,30 @@ def main():
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--fps", type=float, default=10.0)
     ap.add_argument("--cartoonize", action="store_true")
+    ap.add_argument("--mode", choices=["warp", "sam"], default="warp")
+    ap.add_argument("--target-age", type=float, default=8.0,
+                    help="fixed SAM age, used when --age-min == --age-max")
+    ap.add_argument("--age-min", type=float, default=5.0,
+                    help="child age for young characters (apparent ~20)")
+    ap.add_argument("--age-max", type=float, default=13.0,
+                    help="child age for elders (apparent ~70)")
+    ap.add_argument("--age-proto",
+                    default="pretrained_models/age_deploy.prototxt")
+    ap.add_argument("--age-model",
+                    default="pretrained_models/age_net.caffemodel")
+    ap.add_argument("--keyframe-every", type=int, default=5)
+    ap.add_argument("--sam-dir", default="SAM")
+    ap.add_argument("--checkpoint", default="pretrained_models/sam_ffhq_aging.pt")
+    ap.add_argument("--landmarks",
+                    default="pretrained_models/shape_predictor_68_face_landmarks.dat")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
+    if not (0.0 <= args.age_min <= 100.0
+            and 0.0 <= args.age_max <= 100.0):
+        ap.error("--age-min/--age-max must be within 0..100")
+    if args.age_min > args.age_max:
+        ap.error("--age-min must be <= --age-max "
+                 "(equal values keep the fixed --target-age)")
 
     workdir = os.path.dirname(os.path.abspath(args.out)) or "."
     os.makedirs(workdir, exist_ok=True)
@@ -242,6 +513,13 @@ def main():
     encode = subprocess.Popen(encode_cmd, stdin=subprocess.PIPE)
 
     tracker = FaceTracker()
+    sam = None
+    if args.mode == "sam":
+        sam = SamChildifier(args.sam_dir, args.checkpoint, args.landmarks,
+                            args.target_age, args.keyframe_every,
+                            age_min=args.age_min, age_max=args.age_max,
+                            age_proto=args.age_proto,
+                            age_model=args.age_model)
     frame_bytes = width * height * 3
     count = faces_seen = 0
     while True:
@@ -252,7 +530,8 @@ def main():
         tracks = tracker.update(frame)
         if tracks:
             faces_seen += 1
-            frame = childify_frame(frame, tracks)
+            frame = (sam.process(frame, tracks) if sam is not None
+                     else childify_frame(frame, tracks))
         if args.cartoonize:
             frame = cartoonize(frame)
         encode.stdin.write(frame.tobytes())
