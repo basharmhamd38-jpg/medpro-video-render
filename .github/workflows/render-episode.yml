@@ -1,0 +1,29 @@
+name: Render episode cartoon v3
+on:
+  workflow_dispatch:
+jobs:
+  shard:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q yt-dlp onnxruntime opencv-python-headless numpy
+      - name: Download episode
+        run: yt-dlp -f "bv*[height<=720]+ba/b[height<=720]" --merge-output-format mp4 -o original.mp4 "https://youtu.be/ttsPtesZ9K8"
+      - name: Render shard
+        run: python3 episode-actions/render_episode_shard.py ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: episode-shard-${{ matrix.shard }}
+          path: episode-shard-*.mp4
+          retention-days: 7
