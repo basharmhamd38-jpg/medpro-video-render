@@ -25,8 +25,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core
       - name: Voice tools
-        run: pip install -q edge-tts faster-whisper
-      - name: Generate voice (Salma/Hamed)
+        run: pip install -q edge-tts "faster-whisper>=1.1,<2" "av>=12,<14"
+      - name: Generate voice (diversified cast)
         run: python3 renderer/tts.py "samples8/${{ matrix.style }}.json"
       - name: ASR voice gate (report)
         continue-on-error: true

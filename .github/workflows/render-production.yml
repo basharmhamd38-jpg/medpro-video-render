@@ -1,0 +1,68 @@
+name: Render Med Pro production batch1
+on:
+  push:
+    paths:
+      - 'renderer/**'
+      - 'production/batch1/**'
+      - '.github/workflows/render-production.yml'
+  workflow_dispatch:
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: inside-out-cardiology, style: inside-out }
+          - { name: inside-out-pulmonology, style: inside-out }
+          - { name: deep-dive-cardiology, style: deep-dive }
+          - { name: deep-dive-gastro, style: deep-dive }
+          - { name: stick-story-cardiology, style: stick-story }
+          - { name: stick-story-endocrine, style: stick-story }
+          - { name: tall-tale-cardiology, style: tall-tale }
+          - { name: tall-tale-renal, style: tall-tale }
+          - { name: night-file-cardiology, style: night-file }
+          - { name: night-file-infectious, style: night-file }
+          - { name: paper-atlas-cardiology, style: paper-atlas }
+          - { name: paper-atlas-hematology, style: paper-atlas }
+          - { name: presenter-cardiology, style: presenter }
+          - { name: presenter-ortho, style: presenter }
+          - { name: drama-cardiology, style: drama }
+          - { name: drama-psychiatry, style: drama }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: System tools + Arabic fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core
+      - name: Voice tools
+        run: pip install -q edge-tts "faster-whisper>=1.1,<2" "av>=12,<14"
+      - name: Generate voice (diversified cast)
+        run: python3 renderer/tts.py "production/batch1/${{ matrix.name }}.json"
+      - name: ASR voice gate (report)
+        continue-on-error: true
+        run: python3 renderer/verify_voice.py "production/batch1/${{ matrix.name }}.json"
+      - name: Render frames
+        working-directory: renderer
+        run: |
+          npm install --no-fund --no-audit
+          node render.mjs --script "../production/batch1/${{ matrix.name }}.json" --style "${{ matrix.style }}"
+      - name: Encode MP4
+        run: |
+          FPS=30; case "${{ matrix.style }}" in deep-dive|night-file) FPS=24;; esac
+          mkdir -p out
+          ffmpeg -y -loglevel error -framerate $FPS -i "production/batch1/frames/f%05d.png" -i "production/batch1/data/mix.wav" -c:v libx264 -pix_fmt yuv420p -r $FPS -crf 18 -preset medium -c:a aac -b:a 192k -shortest -movflags +faststart "out/${{ matrix.name }}.mp4"
+          ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate -show_entries format=duration,size -of default=noprint_wrappers=1 "out/${{ matrix.name }}.mp4" | tee "out/${{ matrix.name }}-ffprobe.txt"
+          ffmpeg -y -loglevel error -i "out/${{ matrix.name }}.mp4" -vf "fps=1/4,scale=270:480,tile=4x3" -frames:v 1 "out/${{ matrix.name }}-contact.jpg"
+          cp production/batch1/data/timings.json "out/${{ matrix.name }}-timings.json" || true
+          cp production/batch1/data/voice-report.json "out/${{ matrix.name }}-voice-report.json" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: batch1-${{ matrix.name }}
+          path: out/
+          retention-days: 14
