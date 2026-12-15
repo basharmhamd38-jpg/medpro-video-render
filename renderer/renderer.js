@@ -1604,7 +1604,7 @@ function styleDrama(scene, idx, p, t) {
   rr(360 - 235, 1245, 470, 260, 90); ctx.fill();
   ctx.strokeStyle = C.ink; ctx.lineWidth = 8; rr(360 - 235, 1245, 470, 260, 90); ctx.stroke();
   dramaFace(360, 1010, 245, {
-    female: v.patient !== 'male', emotion: scene.emotion, t, p,
+    female: !/أبو|الشاب|كريم|patient-m/.test(JSON.stringify(DATA.scenes.map(x=>x.speaker||x.role||''))), emotion: scene.emotion, t, p,
     talking: patientSpeaking, tear: v.tear || scene.emotion === 'sad',
     look: [0.8, 0.1],
   });
@@ -1615,7 +1615,7 @@ function styleDrama(scene, idx, p, t) {
   });
   // name tags
   ctx.fillStyle = 'rgba(110,20,35,0.94)'; rr(215, 1332, 290, 72, 36); ctx.fill();
-  text(v.patientName || 'أم سامر', 360, 1370, 42, '#fff');
+  const _pn=(DATA.scenes.find(x=>/أبو|أم|الشاب|كريم/.test(x.speaker||''))||{}).speaker||'المريض'; text(_pn, 360, 1370, 42, '#fff');
   ctx.fillStyle = 'rgba(14,124,123,0.94)'; rr(688, 1332, 264, 72, 36); ctx.fill();
   if (v.kind === 'danger') warningSign(120, 1080, 0.95, p);
   header(false); termCard(scene, p);
