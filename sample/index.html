@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<title>Med Pro — g634 sample</title>
+<style>html,body{margin:0;padding:0;background:#f7f1e5}canvas{display:block}</style>
+</head><body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=1080,H=1920;
+const C={bg:'#F7F1E5',maroon:'#6E1423',maroon2:'#8C1D2F',gold:'#C9A227',gold2:'#FFD43B',ink:'#1A1A1E',cyan:'#4FD1E8',red:'#D62839',pink:'#E57A8A',skin:'#E8B89A',bone:'#FFF8EA',teal:'#0E7C7B'};
+let DATA=null;
+window.setData=d=>{DATA=d;};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const seg=(t,a,b)=>clamp((t-a)/(b-a),0,1);
+const eo=t=>1-Math.pow(1-t,3);
+const eob=t=>{const c=1.70158;return 1+(c+1)*Math.pow(t-1,3)+c*Math.pow(t-1,2);};
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function text(s,x,y,size,fill,align='center',weight=800){ctx.fillStyle=fill;ctx.font=`${weight} ${size}px "Noto Sans Arabic","Noto Kufi Arabic",Arial,sans-serif`;ctx.textAlign=align;ctx.textBaseline='middle';ctx.direction='rtl';ctx.fillText(s,x,y);}
+function bone(x,y,w,h,rot){ctx.save();ctx.translate(x,y);ctx.rotate(rot);ctx.fillStyle=C.bone;ctx.strokeStyle=C.ink;ctx.lineWidth=10;
+  ctx.beginPath();ctx.moveTo(-w/2,-h/2);ctx.lineTo(w/2,-h/2);ctx.lineTo(w*0.32,h/2);ctx.quadraticCurveTo(0,h/2+45,-w*0.32,h/2);ctx.closePath();ctx.fill();ctx.stroke();
+  ctx.beginPath();ctx.arc(-w/2,-h/2,58,0,7);ctx.arc(w/2,-h/2,58,0,7);ctx.fill();ctx.stroke();ctx.restore();}
+function doctor(x,y,s,wave){ctx.save();ctx.translate(x,y);ctx.scale(s,s);
+  ctx.fillStyle='#fff';ctx.strokeStyle=C.ink;ctx.lineWidth=8;rr(-95,-40,190,330,55);ctx.fill();ctx.stroke();
+  ctx.fillStyle=C.teal;ctx.beginPath();ctx.moveTo(-55,-35);ctx.lineTo(0,120);ctx.lineTo(55,-35);ctx.lineTo(25,-35);ctx.lineTo(0,45);ctx.lineTo(-25,-35);ctx.closePath();ctx.fill();
+  ctx.strokeStyle=C.red;ctx.lineWidth=13;ctx.beginPath();ctx.moveTo(-55,10);ctx.quadraticCurveTo(-70,130,-15,165);ctx.stroke();
+  ctx.fillStyle=C.gold;ctx.beginPath();ctx.arc(-8,178,24,0,7);ctx.fill();ctx.strokeStyle=C.ink;ctx.lineWidth=6;ctx.stroke();
+  ctx.fillStyle=C.skin;ctx.beginPath();ctx.arc(0,-145,92,0,7);ctx.fill();ctx.strokeStyle=C.ink;ctx.lineWidth=8;ctx.stroke();
+  ctx.fillStyle=C.ink;ctx.beginPath();ctx.arc(0,-205,94,Math.PI,0);ctx.fill();
+  ctx.fillStyle=C.ink;ctx.beginPath();ctx.arc(-32,-140,9,0,7);ctx.arc(32,-140,9,0,7);ctx.fill();
+  ctx.strokeStyle=C.ink;ctx.lineWidth=8;ctx.lineCap='round';ctx.beginPath();ctx.arc(0,-112,34,0.15*Math.PI,0.85*Math.PI);ctx.stroke();
+  ctx.strokeStyle=C.skin;ctx.lineWidth=34;ctx.beginPath();ctx.moveTo(88,30);
+  const hx=190,hy=wave?-105+Math.sin(wave*10)*22:120;ctx.lineTo(hx,hy);ctx.stroke();
+  ctx.fillStyle=C.skin;ctx.beginPath();ctx.arc(hx,hy,27,0,7);ctx.fill();
+  ctx.restore();}
+function knee(scene,p,t){
+  const cx=590,cy=760,shift=scene===3?eo(p)*55:0,swell=scene===2?eo(p):0;
+  // x-ray panel
+  ctx.fillStyle='#102A33';rr(250,300,680,920,48);ctx.fill();
+  ctx.strokeStyle=C.cyan;ctx.lineWidth=6;rr(250,300,680,920,48);ctx.stroke();
+  ctx.fillStyle='rgba(79,209,232,0.12)';
+  for(let i=0;i<7;i++)ctx.fillRect(285,350+i*125,610,3);
+  const scan=330+((t*140)%850);ctx.fillStyle='rgba(79,209,232,0.25)';ctx.fillRect(270,scan,640,16);
+  bone(cx,520,330,390,0.05);
+  bone(cx+shift,1010,300,430,Math.PI+0.03);
+  // patella
+  ctx.fillStyle=C.bone;ctx.strokeStyle=C.ink;ctx.lineWidth=9;
+  ctx.beginPath();ctx.ellipse(cx-205,760,72,105,0.15,0,7);ctx.fill();ctx.stroke();
+  // ACL
+  ctx.lineCap='round';
+  if(scene<2){
+    ctx.strokeStyle=C.gold2;ctx.lineWidth=42;ctx.beginPath();ctx.moveTo(cx-55,690);ctx.quadraticCurveTo(cx+35,760,cx+95,845);ctx.stroke();
+    ctx.strokeStyle=C.gold;ctx.lineWidth=16;ctx.beginPath();ctx.moveTo(cx-55,690);ctx.quadraticCurveTo(cx+35,760,cx+95,845);ctx.stroke();
+  }else{
+    const gap=eo(seg(p,0.05,0.45))*70;
+    ctx.strokeStyle=C.red;ctx.lineWidth=40;
+    ctx.beginPath();ctx.moveTo(cx-55,690);ctx.lineTo(cx+5-gap*0.3,752-gap*0.25);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(cx+95,845);ctx.lineTo(cx+42+gap*0.3,792+gap*0.25);ctx.stroke();
+    ctx.fillStyle=C.red;ctx.font='900 120px Arial';ctx.textAlign='center';ctx.fillText('✕',cx+18,772);
+  }
+  if(swell>0){ctx.fillStyle=`rgba(229,122,138,${0.45*swell})`;ctx.beginPath();ctx.ellipse(cx-190,790,120*swell+30,180*swell+40,0,0,7);ctx.fill();}
+  if(scene===3){ctx.strokeStyle=C.gold2;ctx.lineWidth=20;ctx.beginPath();ctx.moveTo(cx+180,1010);ctx.lineTo(cx+330,1010);ctx.stroke();
+    ctx.fillStyle=C.gold2;ctx.beginPath();ctx.moveTo(cx+330,1010);ctx.lineTo(cx+275,970);ctx.lineTo(cx+275,1050);ctx.closePath();ctx.fill();}
+  if(scene===4){ctx.strokeStyle=C.cyan;ctx.lineWidth=10;rr(320,360,540,800,36);ctx.stroke();
+    text('MRI',cx,430,74,C.cyan,'center',900);
+    ctx.strokeStyle='rgba(255,255,255,0.55)';ctx.lineWidth=5;
+    for(let i=0;i<5;i++){ctx.beginPath();ctx.arc(cx,760,90+i*58,0,7);ctx.stroke();}}
+  if(scene===5){const items=['العمر','النشاط','عدم الثبات'];
+    items.forEach((s,i)=>{const y=560+i*190,a=eo(seg(p,i*0.22,i*0.22+0.3));
+      ctx.globalAlpha=a;ctx.fillStyle='#fff';rr(350,y-62,480,124,32);ctx.fill();
+      ctx.fillStyle=C.teal;ctx.beginPath();ctx.arc(770,y,38,0,7);ctx.fill();
+      text('✓',770,y+2,52,'#fff');text(s,585,y,54,C.ink);ctx.globalAlpha=1;});}
+}
+function captions(scene,t){
+  if(!scene)return;
+  const words=scene.display.replace('؟',' ؟').replace(/\./g,' .').split(/\s+/).filter(Boolean);
+  const timed=scene.words||[];
+  // map display words onto timed words proportionally
+  let active=-1;
+  timed.forEach((w,i)=>{if(t>=w.start&&t<=w.end)active=Math.floor(i*words.length/Math.max(timed.length,1));});
+  if(active<0&&t>scene.start){let passed=timed.filter(w=>t>w.end).length;active=Math.min(words.length-1,Math.floor(passed*words.length/Math.max(timed.length,1)));}
+  ctx.fillStyle='rgba(110,20,35,0.96)';rr(55,1435,970,330,42);ctx.fill();
+  ctx.strokeStyle=C.gold;ctx.lineWidth=5;rr(55,1435,970,330,42);ctx.stroke();
+  const lines=[];let line=[];
+  ctx.font='800 58px "Noto Sans Arabic",Arial,sans-serif';
+  words.forEach((w,i)=>{const test=[...line,[w,i]].map(x=>x[0]).join(' ');
+    if(ctx.measureText(test).width>860&&line.length){lines.push(line);line=[[w,i]];}else line.push([w,i]);});
+  if(line.length)lines.push(line);
+  const shown=lines.slice(0,3),y0=1600-(shown.length-1)*52;
+  shown.forEach((ln,li)=>{
+    const widths=ln.map(([w])=>ctx.measureText(w).width);
+    const total=widths.reduce((a,b)=>a+b,0)+(ln.length-1)*22;
+    let x=540+total/2;const y=y0+li*104;
+    ln.forEach(([w,i],k)=>{const wd=widths[k];x-=wd/2;
+      const isActive=i===active;
+      if(isActive){ctx.fillStyle=C.gold;rr(x-wd/2-14,y-48,wd+28,96,24);ctx.fill();}
+      text(w,x,y,isActive?64:58,isActive?C.maroon:(i<active?'#fff':'rgba(255,255,255,0.62)'));
+      x-=wd/2+22;});
+  });
+}
+window.draw=function(t){
+  const dur=DATA?DATA.duration:36;
+  let scene=null,idx=0;
+  if(DATA){idx=DATA.scenes.findIndex(s=>t<s.end+0.25);if(idx<0)idx=DATA.scenes.length-1;scene=DATA.scenes[idx];}
+  const p=scene?clamp((t-scene.start)/Math.max(scene.end-scene.start,0.1),0,1):0;
+  ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
+  ctx.fillStyle=C.maroon;ctx.fillRect(0,0,W,190);
+  ctx.fillStyle=C.gold;ctx.fillRect(0,190,W,10);
+  text('Med Pro',855,72,64,C.gold2,'center',900);
+  text('دكتور ميدبرو',855,142,42,'#fff');
+  text('أفكار طبية غريبة',300,95,54,'#fff');
+  // term card
+  if(scene){const a=eob(seg(p,0,0.18));ctx.save();ctx.translate(540,285);ctx.scale(a,a);
+    ctx.fillStyle='#fff';rr(-430,-58,860,116,34);ctx.fill();ctx.strokeStyle=C.gold;ctx.lineWidth=5;rr(-430,-58,860,116,34);ctx.stroke();
+    text(scene.termAr,205,0,50,C.maroon);text(scene.termEn,-235,2,34,C.teal,'center',700);ctx.restore();}
+  knee(idx,p,t);
+  doctor(185,1085,0.82,idx===5?t:0);
+  captions(scene,t);
+  // progress
+  ctx.fillStyle='rgba(26,26,30,0.18)';rr(70,1845,940,16,8);ctx.fill();
+  ctx.fillStyle=C.gold;rr(70,1845,940*clamp(t/dur,0,1),16,8);ctx.fill();
+  if(t>dur-0.85){ctx.fillStyle=`rgba(110,20,35,${seg(t,dur-0.85,dur-0.25)*0.92})`;ctx.fillRect(0,0,W,H);
+    text('Med Pro',540,850,110,C.gold2,'center',900);text('تابعنا لتعرف جسمك أكتر',540,985,62,'#fff');}
+};
+window.draw(0);
+</script></body></html>
