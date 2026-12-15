@@ -46,7 +46,11 @@ const data = {
     ...s,
     visual: (script.scenes[i] && script.scenes[i].visual) || s.visual || {},
     emotion: (script.scenes[i] && script.scenes[i].emotion) || s.emotion || 'neutral',
-    speaker: (script.scenes[i] && script.scenes[i].speaker) || s.speaker || '',
+    // renderer talking-flags key off doctor/patient; map script role to that
+    speaker: (() => { const r = (script.scenes[i] && script.scenes[i].role) || s.role || '';
+      if (r === 'doctor') return 'doctor';
+      if (r.startsWith('patient')) return 'patient';
+      return (script.scenes[i] && script.scenes[i].speaker) || s.speaker || ''; })(),
     termAr: s.termAr || (script.scenes[i] || {}).termAr || '',
     termEn: s.termEn || (script.scenes[i] || {}).termEn || '',
   })),

@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
-"""Med Pro generic Arabic voiceover: free edge-tts, Salma/Hamed only.
+"""Med Pro generic Arabic voiceover: free edge-tts, diversified cast.
 
 One utterance per scene (never line-by-line chopping), WordBoundary timings,
-0.30 s gaps, 0.45 s lead, 0.9 s outro, loudness-normalized mix.
+0.45 s gaps (0.65 s on speaker change), 0.45 s lead, 0.9 s outro,
+loudness-normalized mix (-16 LUFS).
 
 Usage:
     python3 tts.py <script.json> [--out DIR]
 
-Script scene fields: display, tts (diacritized medical terms), voice?, rate?,
-pitch?, speaker?, termAr?, termEn?, visual?, emotion?
-Voices allowed (the old Drive recipe, free at thousand-video scale):
-    ar-EG-SalmaNeural  (female)
-    ar-SA-HamedNeural  (male / host / دكتور ميدبرو)
-Default rate +35% (stories +45%, competitions +25% — set per scene/script).
+Script scene fields: display, tts (diacritized medical terms), role?, voice?,
+rate?, pitch?, speaker?, termAr?, termEn?, visual?, emotion?
+Role map (free at thousand-video scale; chef/زقزوق pattern: calm low doctor,
+high playful character, moderate rates, longer pauses):
+    doctor     ar-SA-HamedNeural   +22% -2Hz   (دكتور ميدبرو, calm/low)
+    narrator-m ar-EG-ShakirNeural  +25% -3Hz
+    narrator-f ar-EG-SalmaNeural   +25% +0Hz
+    patient-f  ar-SA-ZariyahNeural +25% +0Hz   (alt ar-AE-FatimaNeural)
+    patient-m  ar-AE-HamdanNeural  +25% +0Hz
+    playful    ar-EG-ShakirNeural  +35% +15Hz  (زقزوق, high/energetic)
+    second-f   ar-LB-LaylaNeural   +28% +0Hz
+    second-m   ar-AE-HamdanNeural  +28% +5Hz
+Per-scene voice/rate/pitch override the role defaults.
 Outputs in <out>/data/: sceneN.mp3/.wav, mix.wav, timings.json
 """
 import argparse
@@ -25,16 +33,31 @@ import sys
 
 import edge_tts
 
-ALLOWED_VOICES = {"ar-EG-SalmaNeural", "ar-SA-HamedNeural"}
-SPEAKER_VOICE = {
-    "doctor": "ar-SA-HamedNeural",
-    "narrator": "ar-SA-HamedNeural",
-    "patient-male": "ar-SA-HamedNeural",
-    "patient": "ar-EG-SalmaNeural",
-    "patient-female": "ar-EG-SalmaNeural",
-    "second": "ar-EG-SalmaNeural",
+ALLOWED_VOICES = {
+    "ar-EG-SalmaNeural", "ar-SA-HamedNeural", "ar-EG-ShakirNeural",
+    "ar-SA-ZariyahNeural", "ar-AE-HamdanNeural", "ar-AE-FatimaNeural",
+    "ar-LB-LaylaNeural",
 }
-GAP = 0.30
+# role -> (voice, rate, pitch)
+ROLE_MAP = {
+    "doctor": ("ar-SA-HamedNeural", "+22%", "-2Hz"),
+    "narrator-m": ("ar-EG-ShakirNeural", "+25%", "-3Hz"),
+    "narrator-f": ("ar-EG-SalmaNeural", "+25%", "+0Hz"),
+    "patient-f": ("ar-SA-ZariyahNeural", "+25%", "+0Hz"),
+    "patient-m": ("ar-AE-HamdanNeural", "+25%", "+0Hz"),
+    "playful": ("ar-EG-ShakirNeural", "+35%", "+15Hz"),
+    "second-f": ("ar-LB-LaylaNeural", "+28%", "+0Hz"),
+    "second-m": ("ar-AE-HamdanNeural", "+28%", "+5Hz"),
+    # legacy speaker keys
+    "narrator": ("ar-EG-ShakirNeural", "+25%", "-3Hz"),
+    "patient": ("ar-SA-ZariyahNeural", "+25%", "+0Hz"),
+    "patient-female": ("ar-SA-ZariyahNeural", "+25%", "+0Hz"),
+    "patient-male": ("ar-AE-HamdanNeural", "+25%", "+0Hz"),
+    "second": ("ar-LB-LaylaNeural", "+28%", "+0Hz"),
+}
+SPEAKER_VOICE = {k: v[0] for k, v in ROLE_MAP.items()}
+GAP = 0.45
+GAP_SPEAKER_CHANGE = 0.65
 LEAD = 0.45
 OUTRO = 0.9
 RATE_RE = re.compile(r"^[+-]\d{1,3}%$")
@@ -48,24 +71,32 @@ def probe_duration(path):
     return float(json.loads(out)["format"]["duration"])
 
 
+def scene_role(scene):
+    return scene.get("role") or scene.get("speaker", "")
+
+
+def role_defaults(scene):
+    return ROLE_MAP.get(scene_role(scene), ROLE_MAP["doctor"])
+
+
 def scene_voice(scene, idx):
-    voice = scene.get("voice") or SPEAKER_VOICE.get(scene.get("speaker", ""), "ar-SA-HamedNeural")
+    voice = scene.get("voice") or role_defaults(scene)[0]
     if voice not in ALLOWED_VOICES:
         raise SystemExit(
             f"scene {idx}: voice {voice!r} not allowed; "
-            f"use one of {sorted(ALLOWED_VOICES)} (free Salma/Hamed recipe)")
+            f"use one of {sorted(ALLOWED_VOICES)} (free diversified cast)")
     return voice
 
 
 def scene_rate(scene, script, idx):
-    rate = scene.get("rate") or script.get("rate") or "+35%"
+    rate = scene.get("rate") or script.get("rate") or role_defaults(scene)[1]
     if not RATE_RE.match(rate):
         raise SystemExit(f"scene {idx}: bad rate {rate!r} (expected like '+35%')")
     return rate
 
 
 def scene_pitch(scene, idx):
-    pitch = scene.get("pitch") or "+0Hz"
+    pitch = scene.get("pitch") or role_defaults(scene)[2]
     if pitch == "0Hz":
         pitch = "+0Hz"
     if not PITCH_RE.match(pitch):
@@ -134,10 +165,17 @@ async def main():
         "style": script.get("style", "inside-out"),
         "series": script.get("series", "أفكار طبية غريبة"),
         "reference": script.get("reference", ""),
-        "gap": GAP, "lead": LEAD, "outro": OUTRO,
+        "gap": GAP, "gapSpeakerChange": GAP_SPEAKER_CHANGE,
+        "lead": LEAD, "outro": OUTRO,
         "scenes": [],
     }
     wavs = []
+    gaps = []  # gap after scene i (speaker change = longer pause)
+    for i in range(len(scenes) - 1):
+        a, b = scenes[i], scenes[i + 1]
+        changed = (scene_voice(a, i) != scene_voice(b, i + 1)
+                   or scene_role(a) != scene_role(b))
+        gaps.append(GAP_SPEAKER_CHANGE if changed else GAP)
     cursor = LEAD
     for i, scene in enumerate(scenes):
         mp3, words = await synth(scene, i, data_dir, script)
@@ -155,6 +193,9 @@ async def main():
             "termAr": scene.get("termAr", ""),
             "termEn": scene.get("termEn", ""),
             "voice": scene_voice(scene, i),
+            "rate": scene_rate(scene, script, i),
+            "pitch": scene_pitch(scene, i),
+            "role": scene_role(scene),
             "speaker": scene.get("speaker", ""),
             "emotion": scene.get("emotion", "neutral"),
             "visual": scene.get("visual", {}),
@@ -163,14 +204,14 @@ async def main():
                        "end": round(cursor + w["end"], 3)} for w in words],
             "displayWords": scene["display"].replace("؟", " ؟").replace(".", " .").split(),
         })
-        cursor += dur + GAP
+        cursor += dur + (gaps[i] if i < len(gaps) else GAP)
         print(f"scene {i}: {dur:.2f}s, {len(words)} word boundaries, "
               f"{scene_voice(scene, i)} {scene_rate(scene, script, i)}")
 
-    total = cursor - GAP + OUTRO
+    total = cursor - GAP + OUTRO  # cursor overshoots by one GAP after last scene
     timings["duration"] = round(total, 3)
 
-    # mix.wav: lead silence + scenes with 0.30 s gaps + outro, loudnorm -16 LUFS.
+    # mix.wav: lead + scenes with 0.45/0.65 s gaps + outro, loudnorm -16 LUFS.
     inputs, labels = [], []
     inputs += ["-f", "lavfi", "-t", str(LEAD), "-i", "anullsrc=r=48000:cl=mono"]
     labels.append("[0:a]")
@@ -180,7 +221,7 @@ async def main():
         labels.append(f"[{n}:a]")
         n += 1
         if i < len(wavs) - 1:
-            inputs += ["-f", "lavfi", "-t", str(GAP), "-i", "anullsrc=r=48000:cl=mono"]
+            inputs += ["-f", "lavfi", "-t", str(gaps[i]), "-i", "anullsrc=r=48000:cl=mono"]
             labels.append(f"[{n}:a]")
             n += 1
     inputs += ["-f", "lavfi", "-t", str(OUTRO), "-i", "anullsrc=r=48000:cl=mono"]

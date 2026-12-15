@@ -13,7 +13,7 @@ term card, progress bar, Med Pro end card.
 |---|---|
 | `index.html` + `renderer.js` | canvas drawing, all 8 styles (`window.setData`, `window.draw(t)`) |
 | `render.mjs` | Puppeteer frame capture: `--script`, `--style`, `--timings`, `--frames`, `--fps` |
-| `tts.py` | free edge-tts voice, **Salma/Hamed only**, one utterance per scene, 0.30 s gaps, loudnorm −16 LUFS → `data/mix.wav` + `data/timings.json` |
+| `tts.py` | free edge-tts **diversified cast** (Hamed/Salma/Shakir/Zariyah/Hamdan/Fatima/Layla by role, pitch/rate shaped), one utterance per scene, 0.45 s gaps (0.65 s speaker change), loudnorm −16 LUFS → `data/mix.wav` + `data/timings.json` |
 | `verify_voice.py` | faster-whisper ASR gate; flags medical-term mismatches (exit 2), `--soft` = report only |
 | `examples/<style>.json` | one runnable example script per style (same ACL topic) |
 | `package.json` | puppeteer dependency |
