@@ -1,0 +1,81 @@
+name: Render Med Pro mass production
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'First idea-bank row (0-based)'
+        default: '0'
+      count:
+        description: 'Videos this run (default 200 = 20 shards x 10)'
+        default: '200'
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: System tools + Arabic fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core
+      - name: Voice + renderer deps
+        run: |
+          pip install -q edge-tts
+          cd renderer && npm install --no-fund --no-audit
+      - name: Generate this shard's scripts from idea bank
+        env:
+          START: ${{ inputs.start }}
+          COUNT: ${{ inputs.count }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          PER=$(( (COUNT + 19) / 20 ))
+          S=$(( START + SHARD * PER ))
+          C=$PER
+          if [ $(( S + C )) -gt $(( START + COUNT )) ]; then C=$(( START + COUNT - S )); fi
+          echo "shard $SHARD rows $S..$((S+C-1)) count $C"
+          if [ "$C" -le 0 ]; then mkdir -p production/mass out; echo '[]' > production/mass/manifest.json; exit 0; fi
+          python3 production/generate_scripts.py --start "$S" --count "$C" --out production/mass
+      - name: Render shard videos (24fps, crf23 veryfast, no ASR gate)
+        run: |
+          mkdir -p out work
+          OK=0; FAIL=0
+          for f in production/mass/mass-*.json; do
+            [ -e "$f" ] || continue
+            NAME=$(basename "$f" .json)
+            STYLE=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['style'])" "$f")
+            echo "=== $NAME ($STYLE) ==="
+            mkdir -p "work/$NAME"
+            cp "$f" "work/$NAME/script.json"
+            if ! python3 renderer/tts.py "work/$NAME/script.json" --out "work/$NAME"; then
+              echo "TTS retry $NAME"; sleep 5
+              python3 renderer/tts.py "work/$NAME/script.json" --out "work/$NAME" || { echo "FAIL tts $NAME"; FAIL=$((FAIL+1)); continue; }
+            fi
+            (cd renderer && node render.mjs --script "../work/$NAME/script.json" --style "$STYLE" --fps 24) \
+              || { echo "FAIL frames $NAME"; FAIL=$((FAIL+1)); continue; }
+            ffmpeg -y -loglevel error -framerate 24 -i "work/$NAME/frames/f%05d.png" \
+              -i "work/$NAME/data/mix.wav" -c:v libx264 -pix_fmt yuv420p -r 24 \
+              -crf 23 -preset veryfast -c:a aac -b:a 160k -shortest \
+              -movflags +faststart "out/$NAME.mp4" \
+              || { echo "FAIL encode $NAME"; FAIL=$((FAIL+1)); continue; }
+            cp "$f" "out/$NAME.json"
+            rm -rf "work/$NAME/frames"
+            OK=$((OK+1)); echo "OK $NAME"
+          done
+          cp production/mass/manifest.json out/ 2>/dev/null || true
+          echo "shard done ok=$OK fail=$FAIL"
+          ls -lh out/
+          [ "$OK" -gt 0 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mass-${{ inputs.start }}-shard-${{ matrix.shard }}
+          path: out/
+          retention-days: 14
