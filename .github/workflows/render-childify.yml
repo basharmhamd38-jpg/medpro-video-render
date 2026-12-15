@@ -7,13 +7,39 @@ on:
         description: "Video URL (YouTube or direct link)"
         required: true
         type: string
+      mode:
+        description: "warp = fast, sam = quality age transformation (slow CPU)"
+        required: false
+        default: warp
+        type: choice
+        options: [warp, sam]
+      target_age:
+        description: "SAM fixed age (only when age_min == age_max)"
+        required: false
+        default: "8"
+        type: string
+      age_min:
+        description: "Child age for young characters (apparent ~20)"
+        required: false
+        default: "5"
+        type: string
+      age_max:
+        description: "Child age for elders (apparent ~70); = age_min for fixed target_age"
+        required: false
+        default: "13"
+        type: string
+      keyframe_every:
+        description: "SAM: run model every Nth frame, re-warp cached face between"
+        required: false
+        default: "5"
+        type: string
       start:
         description: "Start second"
         required: false
         default: "0"
         type: string
       duration:
-        description: "Duration seconds (0 = to end)"
+        description: "Duration seconds (0 = to end; sam: keep short first)"
         required: false
         default: "0"
         type: string
@@ -52,7 +78,7 @@ jobs:
   childify:
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -61,16 +87,96 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
       - name: Install ffmpeg + python deps
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           pip install -q yt-dlp opencv-python-headless numpy
+      - name: Cache SAM checkpoint (2.27GB)
+        if: inputs.mode == 'sam'
+        uses: actions/cache@v4
+        with:
+          path: pretrained_models/sam_ffhq_aging.pt
+          key: sam-ffhq-aging-v1
+      - name: Install SAM engine (CPU)
+        if: inputs.mode == 'sam'
+        run: |
+          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -q dlib-bin pillow
+          git clone --depth 1 https://github.com/yuval-alaluf/SAM.git SAM
+          mkdir -p pretrained_models
+          if [ ! -s pretrained_models/sam_ffhq_aging.pt ]; then
+            curl -L --retry 3 -o pretrained_models/sam_ffhq_aging.pt \
+              https://huggingface.co/aimi-models/sam-aging/resolve/main/sam_ffhq_aging.pt
+          fi
+          curl -L --retry 3 -o pretrained_models/shape_predictor_68_face_landmarks.dat \
+            https://github.com/italojs/facial-landmarks-recognition/raw/master/shape_predictor_68_face_landmarks.dat
+          # OpenCV age-net (apparent age -> child age range mapping)
+          curl -L --retry 3 -o pretrained_models/age_deploy.prototxt \
+            https://raw.githubusercontent.com/spmallick/learnopencv/master/AgeGender/age_deploy.prototxt
+          curl -L --retry 3 -o pretrained_models/age_net.caffemodel \
+            https://github.com/GilLevi/AgeGenderDeepLearning/raw/master/models/age_net.caffemodel
+          ls -lh pretrained_models/
+          # Pure-PyTorch fallbacks for StyleGAN2 CUDA ops (CPU runner has no nvcc)
+          python3 - <<'PY'
+          import pathlib
+          op = pathlib.Path("SAM/models/stylegan2/op")
+          (op / "fused_act.py").write_text('''
+          import torch
+          from torch import nn
+          from torch.nn import functional as F
+
+          def fused_leaky_relu(input, bias, negative_slope=0.2, scale=2 ** 0.5):
+              rest_dim = [1] * (input.ndim - 2)
+              return F.leaky_relu(input + bias.view(1, -1, *rest_dim),
+                                  negative_slope=negative_slope) * scale
+
+          class FusedLeakyReLU(nn.Module):
+              def __init__(self, channel, negative_slope=0.2, scale=2 ** 0.5):
+                  super().__init__()
+                  self.bias = nn.Parameter(torch.zeros(channel))
+                  self.negative_slope = negative_slope
+                  self.scale = scale
+              def forward(self, input):
+                  return fused_leaky_relu(input, self.bias,
+                                          self.negative_slope, self.scale)
+          ''')
+          (op / "upfirdn2d.py").write_text('''
+          import torch
+          from torch import nn
+          from torch.nn import functional as F
+
+          def upfirdn2d(input, kernel, up=1, down=1, pad=(0, 0)):
+              if up > 1:
+                  input = F.interpolate(input, scale_factor=up, mode="nearest")
+              if pad != (0, 0):
+                  input = F.pad(input, (pad[0], pad[1], pad[0], pad[1]))
+              k = kernel.view(1, 1, kernel.shape[0], kernel.shape[1])
+              k = k.repeat(input.shape[1], 1, 1, 1).to(input.dtype)
+              out = F.conv2d(input, k, stride=down, groups=input.shape[1])
+              return out
+
+          class UpFirDn2d(nn.Module):
+              def __init__(self, kernel, up=1, down=1, pad=(0, 0)):
+                  super().__init__()
+                  self.register_buffer("kernel", kernel)
+                  self.up, self.down, self.pad = up, down, pad
+              def forward(self, input):
+                  return upfirdn2d(input, self.kernel, self.up,
+                                   self.down, self.pad)
+          ''')
+          print("CPU op fallbacks written")
+          PY
       - name: Childify shard ${{ matrix.shard }}
         run: |
           mkdir -p out
           python3 childify-actions/childify_shard.py \
             --url "${{ inputs.video_url }}" \
+            --mode "${{ inputs.mode }}" \
+            --target-age "${{ inputs.target_age }}" \
+            --age-min "${{ inputs.age_min }}" \
+            --age-max "${{ inputs.age_max }}" \
+            --keyframe-every "${{ inputs.keyframe_every }}" \
             --start "${{ inputs.start }}" \
             --duration "${{ inputs.duration }}" \
             --shards "${{ inputs.shards }}" \
