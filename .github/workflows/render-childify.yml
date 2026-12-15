@@ -1,0 +1,85 @@
+name: Render childify (characters to children)
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Video URL (YouTube or direct link)"
+        required: true
+        type: string
+      start:
+        description: "Start second"
+        required: false
+        default: "0"
+        type: string
+      duration:
+        description: "Duration seconds (0 = to end)"
+        required: false
+        default: "0"
+        type: string
+      shards:
+        description: "Parallel shards (1-20)"
+        required: false
+        default: "10"
+        type: string
+      fps:
+        description: "Output fps"
+        required: false
+        default: "10"
+        type: string
+      cartoonize:
+        description: "Also cartoonize after childify"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.make.outputs.matrix }}
+    steps:
+      - id: make
+        run: |
+          python3 - <<'PY'
+          import json, os
+          n = max(1, min(20, int("${{ inputs.shards }}")))
+          matrix = {"shard": list(range(n))}
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps(matrix) + "\n")
+          PY
+
+  childify:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg + python deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q yt-dlp opencv-python-headless numpy
+      - name: Childify shard ${{ matrix.shard }}
+        run: |
+          mkdir -p out
+          python3 childify-actions/childify_shard.py \
+            --url "${{ inputs.video_url }}" \
+            --start "${{ inputs.start }}" \
+            --duration "${{ inputs.duration }}" \
+            --shards "${{ inputs.shards }}" \
+            --shard "${{ matrix.shard }}" \
+            --fps "${{ inputs.fps }}" \
+            ${{ inputs.cartoonize && '--cartoonize' || '' }} \
+            --out "out/childify-shard-$(printf '%02d' ${{ matrix.shard }}).mp4"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: childify-shard-${{ matrix.shard }}
+          path: out/*.mp4
+          if-no-files-found: error
