@@ -62,13 +62,7 @@ function wrapWords(s, maxW, size, weight) {
 }
 
 /* ---------- shared chrome: header, term card, captions, progress, end ---------- */
-function header(dark) {
-  ctx.fillStyle = dark ? C.dark : C.maroon; ctx.fillRect(0, 0, W, 190);
-  ctx.fillStyle = C.gold; ctx.fillRect(0, 190, W, 10);
-  latin('Med Pro', 855, 70, 62, C.gold2, 'center', 900);
-  text('دكتور ميدبرو', 855, 142, 42, '#fff');
-  text((DATA && DATA.series) || 'أفكار طبية غريبة', 300, 95, 52, '#fff');
-}
+function header(dark) { /* no internal labels in frame (owner rule) */ }
 function termCard(scene, p) {
   if (!scene || !scene.termAr) return;
   const a = Math.max(eob(seg(p, 0, 0.16)), 0.001);
@@ -136,18 +130,7 @@ function progress(t, dur, dark) {
   rr(70, 1845, 940, 16, 8); ctx.fill();
   ctx.fillStyle = C.gold; rr(70, 1845, 940 * clamp(t / dur, 0, 1), 16, 8); ctx.fill();
 }
-function endCard(t, dur) {
-  if (t <= dur - 0.85) return;
-  const a = seg(t, dur - 0.85, dur - 0.25);
-  ctx.fillStyle = `rgba(110,20,35,${a * 0.94})`; ctx.fillRect(0, 0, W, H);
-  ctx.globalAlpha = a;
-  latin('Med Pro', 540, 830, 118, C.gold2, 'center', 900);
-  text('دكتور ميدبرو', 540, 955, 64, '#fff');
-  text('تابعنا لتعرف جسمك أكتر', 540, 1065, 56, C.cream);
-  ctx.strokeStyle = C.gold; ctx.lineWidth = 6;
-  ctx.beginPath(); ctx.moveTo(340, 1140); ctx.lineTo(740, 1140); ctx.stroke();
-  ctx.globalAlpha = 1;
-}
+function endCard(t, dur) { /* no branding end card */ }
 function redX(x, y, s, alpha) {
   ctx.save(); ctx.globalAlpha = alpha == null ? 1 : alpha;
   line(x - 55 * s, y - 55 * s, x + 55 * s, y + 55 * s, C.red, 30 * s);
@@ -913,7 +896,6 @@ function stylePresenter(scene, idx, p, t) {
     arm: 'point', talking: scene.speaker !== 'patient', look: glance,
   });
   ctx.fillStyle = C.maroon; rr(48, 1300, 320, 84, 42); ctx.fill();
-  text('دكتور ميدبرو', 208, 1344, 46, '#fff');
   header(false); termCard(scene, p);
   captions(scene, t);
 }
@@ -968,7 +950,6 @@ function styleDrama(scene, idx, p, t) {
   ctx.strokeStyle = C.gold; ctx.lineWidth = 8; rr(735, 445, 280, 360, 24); ctx.stroke();
   if (clinic) {
     ctx.fillStyle = C.red; rr(857, 520, 36, 110, 9); ctx.fill(); rr(820, 557, 110, 36, 9); ctx.fill();
-    text('Med Pro', 875, 700, 44, C.maroon);
   } else heartShape(875, 620, 0.62, t);
   // location caption (setup beat)
   if (v.locationLabel) {
@@ -999,7 +980,6 @@ function styleDrama(scene, idx, p, t) {
   ctx.fillStyle = 'rgba(110,20,35,0.94)'; rr(215, 1332, 290, 72, 36); ctx.fill();
   text(v.patientName || 'أم سامر', 360, 1370, 42, '#fff');
   ctx.fillStyle = 'rgba(14,124,123,0.94)'; rr(688, 1332, 264, 72, 36); ctx.fill();
-  text('دكتور ميدبرو', 820, 1370, 42, '#fff');
   if (v.kind === 'danger') warningSign(120, 1080, 0.95, p);
   header(false); termCard(scene, p);
   captions(scene, t, { big: true });
