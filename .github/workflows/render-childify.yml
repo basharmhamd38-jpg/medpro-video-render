@@ -248,7 +248,7 @@ jobs:
           # open_clip/lpips/pytorch_msssim at module level even though
           # inference only needs diffusers+transformers+peft; install
           # the import surface, skip xformers/carvekit/ultralytics.
-          pip install -q "diffusers>=0.31" "transformers>=4.44,!=4.57.0" \
+          pip install -q "diffusers==0.32.2" "transformers==4.49.0" \
             accelerate "peft>=0.17" safetensors huggingface_hub pillow \
             pyyaml wandb datasets "open_clip_torch>=2.24" lpips pytorch_msssim \
             "timm==0.8.13.dev0" "ultralytics==8.1.0" lapx
