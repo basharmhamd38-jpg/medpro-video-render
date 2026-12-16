@@ -1,23 +1,56 @@
 name: Render episode cartoon v3
 on:
   workflow_dispatch:
+    inputs:
+      only_shard:
+        description: "Single shard to rerun (0-19); empty = all 20 shards"
+        required: false
+        default: ""
+        type: string
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.make.outputs.matrix }}
+    steps:
+      - id: make
+        run: |
+          python3 - <<'PY'
+          import json, os
+          only = "${{ inputs.only_shard }}".strip()
+          if only == "":
+              shards = list(range(20))
+          else:
+              s = int(only)
+              assert 0 <= s <= 19, f"only_shard must be 0-19, got {s}"
+              shards = [s]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"shard": shards}) + "\n")
+          print("shards:", shards)
+          PY
   shard:
+    needs: prepare
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       max-parallel: 20
-      matrix:
-        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install deps
+      - name: Install ffmpeg (before any ffprobe use)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          pip install -q gdown onnxruntime opencv-python-headless numpy
+          for i in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y ffmpeg && break
+            echo "apt attempt $i failed, retrying"; sleep 5
+          done
+          command -v ffmpeg
+          command -v ffprobe
+          ffprobe -version | head -1
+      - name: Install python deps
+        run: pip install -q gdown onnxruntime "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
       - name: Download episode from Drive
         # YouTube rate-limits Actions IPs (429/bot/403); original is on
         # Drive (anyone-reader). gdown handles the confirm interstitial.
@@ -26,6 +59,7 @@ jobs:
             curl -L --fail --retry 3 -o original.mp4 \
               "https://drive.google.com/uc?export=download&confirm=t&id=1uSAN-y_C2Ex0KjaCAKo0bg5DPHYRrgXk"
           ls -lh original.mp4
+          test "$(stat -c%s original.mp4)" -gt 10000000
           ffprobe -v error -show_entries format=duration -of csv=p=0 original.mp4
       - name: Render shard
         run: python3 episode-actions/render_episode_shard.py ${{ matrix.shard }}

@@ -91,7 +91,10 @@ jobs:
       - name: Install ffmpeg + python deps
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          pip install -q yt-dlp gdown opencv-python-headless numpy
+          # Pin: opencv >=4.11/5.x headless builds dropped cv2.CascadeClassifier
+          # (haarcascade face/eye detection); 4.10.0.84 + numpy 1.26.4 is the
+          # known-good pair on python 3.11.
+          pip install -q yt-dlp gdown "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
       - name: Cache SAM checkpoint (2.27GB)
         if: inputs.mode == 'sam'
         uses: actions/cache@v4
@@ -167,6 +170,12 @@ jobs:
           ''')
           print("CPU op fallbacks written")
           PY
+      - name: Re-pin opencv/numpy and verify CascadeClassifier
+        # torch/dlib installs above can upgrade numpy; restore the pinned
+        # pair and fail loudly here instead of mid-render.
+        run: |
+          pip install -q "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
+          python3 -c "import cv2, numpy; print('cv2', cv2.__version__, 'numpy', numpy.__version__); assert hasattr(cv2, 'CascadeClassifier'), 'cv2.CascadeClassifier missing'"
       - name: Childify shard ${{ matrix.shard }}
         run: |
           mkdir -p out
