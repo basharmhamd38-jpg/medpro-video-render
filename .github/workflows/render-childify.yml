@@ -297,7 +297,8 @@ jobs:
         # torch/dlib installs above can upgrade numpy; restore the pinned
         # pair and fail loudly here instead of mid-render.
         run: |
-          pip install -q "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
+          pip uninstall -y opencv-python opencv-contrib-python opencv-python-headless >/dev/null 2>&1 || true
+          pip install -q --force-reinstall "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
           pip install -q --force-reinstall "pandas==2.2.3"
           command -v ffmpeg && command -v ffprobe && ffprobe -version | head -1
           python3 - <<'PY'
