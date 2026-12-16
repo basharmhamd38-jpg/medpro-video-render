@@ -154,7 +154,7 @@ jobs:
       - name: Install SAM engine (CPU)
         if: inputs.mode == 'sam'
         run: |
-          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -q torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu
           pip install -q dlib-bin pillow
           git clone --depth 1 https://github.com/yuval-alaluf/SAM.git SAM
           mkdir -p pretrained_models
@@ -243,7 +243,7 @@ jobs:
       - name: Install Cradle2Cane engine (CPU float32)
         if: inputs.mode == 'cradle'
         run: |
-          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -q torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu
           # infer.py -> lib.utils.train_utils imports wandb/datasets/
           # open_clip/lpips/pytorch_msssim at module level even though
           # inference only needs diffusers+transformers+peft; install
