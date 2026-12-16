@@ -18,6 +18,12 @@ the original faces). Optional cartoonize pass after childify.
 
 Modes:
   warp  fast OpenCV warp (default)
+  cradle strongest: Cradle2Cane (NeurIPS 2025, SDXL-Turbo two-pass,
+        CC BY-NC) age transformation per face on CPU float32, 512px
+        aligned crop, prompt "a face image of a {age} years old
+        {gender}", identity pass via ArcFace+CLIP projections. Very
+        slow on CPU (minutes per face keyframe): use keyframe_every>=10
+        and --max-engine-runs for a first single-face test.
   sam   quality: SAM (yuval-alaluf/SAM, MIT) StyleGAN age transformation,
         identity-preserving. Per-face target age maps apparent age (OpenCV
         age-net) linearly into [--age-min, --age-max] (default 5..13):
@@ -510,6 +516,43 @@ class AgeEstimator:
             return None
 
 
+class GenderEstimator:
+    """OpenCV gender-net (Levi & Hassner) -> 'male'/'female' for prompts.
+
+    Cradle2Cane was trained with gender in the age prompt, so a wrong
+    or missing gender weakens the transform. Missing model -> 'male'
+    fallback is logged by caller stats, never silent in summary.
+    """
+
+    MEAN = (78.4263377603, 87.7689143744, 114.895847746)
+
+    def __init__(self, proto, model):
+        self.net = None
+        try:
+            if os.path.isfile(proto) and os.path.isfile(model):
+                self.net = cv2.dnn.readNetFromCaffe(proto, model)
+                print(f"gender-net loaded: {model}", flush=True)
+            else:
+                print(f"gender-net files missing ({proto}, {model}); "
+                      "prompt gender falls back to 'male'", flush=True)
+        except Exception as exc:
+            print(f"gender-net load failed: {exc}", flush=True)
+
+    def estimate(self, face_bgr):
+        if self.net is None or face_bgr is None or face_bgr.size == 0:
+            return None
+        try:
+            blob = cv2.dnn.blobFromImage(face_bgr, 1.0, (227, 227),
+                                         self.MEAN, swapRB=False)
+            self.net.setInput(blob)
+            probs = self.net.forward().flatten()
+            if probs.size != 2:
+                return None
+            return "male" if probs[0] >= probs[1] else "female"
+        except Exception:
+            return None
+
+
 # ---------------------------------------------------------------- SAM mode
 class SamChildifier:
     """SAM age transformation (target_age years) per face, CPU, in-runner.
@@ -537,6 +580,8 @@ class SamChildifier:
         self.age_estimator = (None if self.age_min == self.age_max
                               else AgeEstimator(age_proto, age_model))
         self.age_estimates = {}  # track id -> [apparent ages], locks at 3
+        self.apparent_age = {}   # track id -> apparent age (for prompts)
+        self.max_engine_runs = 0  # 0 = unlimited (test cap for cradle)
         self.keyframe_every = max(1, int(keyframe_every))
         self.detector = dlib.get_frontal_face_detector()
         self.predictor = dlib.shape_predictor(landmarks)
@@ -649,6 +694,7 @@ class SamChildifier:
                 samples.append(apparent)
         if samples:
             apparent = float(np.median(samples))
+            self.apparent_age[tid] = apparent
             target = map_target_age(apparent, self.age_min, self.age_max,
                                     self.target_age)
             if len(samples) == 1:
@@ -656,6 +702,9 @@ class SamChildifier:
                       f"child age {target:.1f}", flush=True)
             return target
         return (self.age_min + self.age_max) / 2.0
+
+    def _run_engine(self, aligned_bgr, target_age, tid):
+        return self._run_sam(aligned_bgr, target_age)
 
     def _run_sam(self, aligned_bgr, target_age):
         torch = self.torch
@@ -712,7 +761,9 @@ class SamChildifier:
             m_fwd = cv2.getPerspectiveTransform(quad, dst)
             m_inv = cv2.getPerspectiveTransform(dst, quad)
             tid = tr["id"]
-            if (tid not in self.cache
+            capped = (self.max_engine_runs
+                      and self.stats["sam_runs"] >= self.max_engine_runs)
+            if not capped and (tid not in self.cache
                     or self.frame_idx % self.keyframe_every == 0):
                 aligned = cv2.warpPerspective(frame, m_fwd, (256, 256),
                                               flags=cv2.INTER_LINEAR,
@@ -720,10 +771,10 @@ class SamChildifier:
                 try:
                     target = self._target_age_for(tid, aligned)
                     self.stats["sam_runs"] += 1
-                    self.cache[tid] = self._run_sam(aligned, target)
+                    self.cache[tid] = self._run_engine(aligned, target, tid)
                 except Exception as exc:
                     self.stats["sam_failures"] += 1
-                    print(f"SAM failed track {tid}: {exc}", flush=True)
+                    print(f"engine failed track {tid}: {exc}", flush=True)
                     if tid not in self.cache:
                         continue  # no transformed face to blend
             else:
@@ -742,7 +793,133 @@ class SamChildifier:
         self.cache = {k: v for k, v in self.cache.items() if k in live}
         self.age_estimates = {k: v for k, v in self.age_estimates.items()
                               if k in live}
+        self.apparent_age = {k: v for k, v in self.apparent_age.items()
+                             if k in live}
         return np.clip(out, 0, 255).astype(np.uint8)
+
+
+# ------------------------------------------------------------- Cradle mode
+class CradleChildifier(SamChildifier):
+    """Cradle2Cane two-pass SDXL-Turbo age transform, CPU float32.
+
+    Reuses SAM mode's detection/tracking/alignment/blend/cache machinery;
+    only the per-keyframe face transform differs. Aligned 256 crop is
+    upscaled to the model's 512 training resolution; output is resized
+    back to 256 for the feathered blend, so clothes/scene stay original.
+    Prompt/labels come from the track's apparent age (age-net), mapped
+    child target age (5-13 range) and gender-net estimate, locked per
+    track. Fixed generator seed per track for temporal consistency.
+    """
+
+    def __init__(self, cradle_dir, models_dir, landmarks, target_age,
+                 keyframe_every=10, age_min=5.0, age_max=13.0,
+                 age_proto="pretrained_models/age_deploy.prototxt",
+                 age_model="pretrained_models/age_net.caffemodel",
+                 gender_proto="pretrained_models/gender_deploy.prototxt",
+                 gender_model="pretrained_models/gender_net.caffemodel",
+                 max_engine_runs=0):
+        import dlib
+        import time
+        import torch
+        import yaml
+        from types import SimpleNamespace
+        self.torch = torch
+        self._time = time
+        torch.set_num_threads(os.cpu_count() or 4)
+        self.target_age = float(target_age)
+        self.age_min = float(age_min)
+        self.age_max = float(age_max)
+        self.age_estimator = AgeEstimator(age_proto, age_model)
+        self.gender_estimator = GenderEstimator(gender_proto, gender_model)
+        self.age_estimates = {}
+        self.apparent_age = {}
+        self.gender_by_track = {}
+        self.max_engine_runs = int(max_engine_runs)
+        self.keyframe_every = max(1, int(keyframe_every))
+        self.detector = dlib.get_frontal_face_detector()
+        self.predictor = dlib.shape_predictor(landmarks)
+        self.cache = {}
+        self.frame_idx = 0
+        self.stats = {"faces_attempted": 0, "faces_transformed": 0,
+                      "sam_runs": 0, "sam_failures": 0,
+                      "landmark_failures": 0, "cache_rewarps": 0,
+                      "engine_seconds": 0.0, "gender_fallbacks": 0}
+        sys.path.insert(0, os.path.abspath(cradle_dir))
+        from infer import load_models_for_infer, single_infer
+        self._single_infer = single_infer
+        hparams = os.path.join(models_dir, "Cradle2Cane", "hparams.yml")
+        with open(hparams) as f:
+            config = SimpleNamespace(**yaml.safe_load(f))
+        # hparams paths are relative to the training repo layout; point
+        # them at the runner layout downloaded by the workflow.
+        config.pretrained_model_name_or_path = os.path.join(
+            models_dir, "sdxl-turbo")
+        config.pretrained_vae_model_name_or_path = os.path.join(
+            models_dir, "sdxl-vae-fp16-fix")
+        config.output_dir = os.path.join(models_dir, "Cradle2Cane")
+        config.arcface_weight = os.path.join(models_dir, "backbone.pth")
+        config.clip_L_path = os.path.join(
+            models_dir, "clip-vit-large-patch14")
+        config.variant = "fp16"  # fp16 files, cast to float32 on CPU
+        config.revision = None
+        config.one_threshold = True   # in-the-wild strength (README)
+        config.addition_prompt = None
+        config.prompt_mode = "normal"
+        for path in (config.pretrained_model_name_or_path,
+                     config.pretrained_vae_model_name_or_path,
+                     config.output_dir, config.arcface_weight,
+                     config.clip_L_path):
+            if not os.path.exists(path):
+                raise RuntimeError(f"Cradle2Cane model path missing: {path}")
+        print("loading Cradle2Cane (SDXL-Turbo fp32 CPU)...", flush=True)
+        t0 = time.time()
+        self.config = config
+        self.models = load_models_for_infer(config, "cpu", torch.float32)
+        self.models["pipeline"].set_progress_bar_config(disable=True)
+        print(f"Cradle2Cane loaded in {time.time()-t0:.0f}s; "
+              f"age range {self.age_min:g}-{self.age_max:g}, "
+              f"keyframe_every={self.keyframe_every}, "
+              f"max_engine_runs={self.max_engine_runs or 'unlimited'}",
+              flush=True)
+
+    def _run_engine(self, aligned_bgr, target_age, tid):
+        from PIL import Image
+        torch = self.torch
+        apparent = self.apparent_age.get(tid)
+        if apparent is None:
+            apparent = self.age_estimator.estimate(aligned_bgr) or 35.0
+            self.apparent_age[tid] = apparent
+        gender = self.gender_by_track.get(tid)
+        if gender is None:
+            gender = self.gender_estimator.estimate(aligned_bgr)
+            if gender is None:
+                gender = "male"
+                self.stats["gender_fallbacks"] += 1
+            self.gender_by_track[tid] = gender
+            print(f"track {tid}: apparent ~{apparent:.0f} {gender} -> "
+                  f"child age {target_age:.1f}", flush=True)
+        rgb = cv2.cvtColor(aligned_bgr, cv2.COLOR_BGR2RGB)
+        pil = Image.fromarray(rgb).resize((512, 512), Image.LANCZOS)
+        generator = torch.Generator(device="cpu").manual_seed(1000 + tid)
+        labels = {"age": int(round(apparent)), "gender": gender}
+        t0 = self._time.time()
+        with torch.no_grad():
+            result = self._single_infer(
+                config=self.config, models=self.models,
+                weight_dtype=torch.float32, labels=labels,
+                input_image=pil, target_ages=int(round(target_age)),
+                generator=generator, save_combine=False)
+        secs = self._time.time() - t0
+        self.stats["engine_seconds"] += secs
+        print(f"cradle run track {tid}: {secs:.0f}s "
+              f"(total engine {self.stats['engine_seconds']:.0f}s)",
+              flush=True)
+        out = np.asarray(result.convert("RGB"))
+        if out.size == 0 or not np.isfinite(out).all():
+            raise RuntimeError("Cradle2Cane output empty/non-finite")
+        bgr = cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
+        return cv2.resize(bgr, (256, 256), interpolation=cv2.INTER_AREA)
+
 
 
 def cartoonize(frame):
@@ -766,7 +943,8 @@ def main():
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--fps", type=float, default=10.0)
     ap.add_argument("--cartoonize", action="store_true")
-    ap.add_argument("--mode", choices=["warp", "sam"], default="warp")
+    ap.add_argument("--mode", choices=["warp", "sam", "cradle"],
+                    default="warp")
     ap.add_argument("--target-age", type=float, default=8.0,
                     help="fixed SAM age, used when --age-min == --age-max")
     ap.add_argument("--age-min", type=float, default=5.0,
@@ -780,6 +958,15 @@ def main():
     ap.add_argument("--keyframe-every", type=int, default=5)
     ap.add_argument("--sam-dir", default="SAM")
     ap.add_argument("--checkpoint", default="pretrained_models/sam_ffhq_aging.pt")
+    ap.add_argument("--cradle-dir", default="Cradle2Cane")
+    ap.add_argument("--cradle-models", default="models")
+    ap.add_argument("--gender-proto",
+                    default="pretrained_models/gender_deploy.prototxt")
+    ap.add_argument("--gender-model",
+                    default="pretrained_models/gender_net.caffemodel")
+    ap.add_argument("--max-engine-runs", type=int, default=0,
+                    help="cap model runs per shard (0=unlimited); "
+                         "cradle single-face test")
     ap.add_argument("--landmarks",
                     default="pretrained_models/shape_predictor_68_face_landmarks.dat")
     ap.add_argument("--out", required=True)
@@ -834,6 +1021,15 @@ def main():
                             age_min=args.age_min, age_max=args.age_max,
                             age_proto=args.age_proto,
                             age_model=args.age_model)
+    elif args.mode == "cradle":
+        sam = CradleChildifier(
+            args.cradle_dir, args.cradle_models, args.landmarks,
+            args.target_age, args.keyframe_every,
+            age_min=args.age_min, age_max=args.age_max,
+            age_proto=args.age_proto, age_model=args.age_model,
+            gender_proto=args.gender_proto,
+            gender_model=args.gender_model,
+            max_engine_runs=args.max_engine_runs)
     frame_bytes = width * height * 3
     count = faces_seen = warp_transformed = 0
     while True:
@@ -876,15 +1072,19 @@ def main():
         summary.update({k: sam.stats[k] for k in
                         ("faces_attempted", "sam_runs", "sam_failures",
                          "landmark_failures", "cache_rewarps")})
+        summary["engine_runs"] = sam.stats["sam_runs"]
+        for k in ("engine_seconds", "gender_fallbacks"):
+            if k in sam.stats:
+                summary[k] = sam.stats[k]
     print("CHILDIFY_SUMMARY " + json.dumps(summary), flush=True)
-    if args.mode == "sam" and transformed == 0:
+    if args.mode in ("sam", "cradle") and transformed == 0:
         # Never ship an unchanged video as a successful childify shard.
         try:
             os.remove(args.out)
         except OSError:
             pass
         raise SystemExit(
-            f"shard {args.shard} FAILED: SAM transformed 0 faces "
+            f"shard {args.shard} FAILED: {args.mode} transformed 0 faces "
             f"(detected={summary['faces_detected']} "
             f"tracks={summary['unique_tracks']} "
             f"sam_failures={summary.get('sam_failures')} "
