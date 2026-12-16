@@ -29,6 +29,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 
@@ -37,7 +38,48 @@ import numpy as np
 
 
 # ---------------------------------------------------------------- download
+def drive_file_id(url):
+    """Return Google Drive file id for drive:<id> / drive.google.com URLs."""
+    url = url.strip()
+    if url.startswith("drive:"):
+        return url[len("drive:"):].strip() or None
+    if "drive.google.com" in url:
+        m = re.search(r"/d/([A-Za-z0-9_-]+)", url) or re.search(
+            r"[?&]id=([A-Za-z0-9_-]+)", url)
+        return m.group(1) if m else None
+    return None
+
+
 def download(url, workdir):
+    """Fetch source video. YouTube rate-limits Actions IPs (429/bot/403),
+    so prefer direct sources:
+      drive:<id> or drive.google.com link -> gdown (handles confirm token),
+        fallback curl uc?export=download&confirm=t
+      direct .mp4/.mkv/.webm/.mov URL    -> curl
+      anything else                       -> yt-dlp
+    """
+    dest = os.path.join(workdir, "source.mp4")
+    fid = drive_file_id(url)
+    if fid:
+        # gdown resolves Drive's virus-scan confirm interstitial for big files.
+        r = subprocess.run(
+            [sys.executable, "-m", "gdown", fid, "-O", dest])
+        if r.returncode != 0 or not os.path.exists(dest) or os.path.getsize(dest) == 0:
+            direct = ("https://drive.google.com/uc?export=download"
+                      f"&confirm=t&id={fid}")
+            subprocess.run(
+                ["curl", "-L", "--fail", "--retry", "3", "-o", dest, direct],
+                check=True)
+        if not os.path.exists(dest) or os.path.getsize(dest) == 0:
+            raise RuntimeError(f"Drive download produced no file (id={fid})")
+        return dest
+    if re.search(r"\.(mp4|mkv|webm|mov)(\?|$)", url, re.IGNORECASE):
+        subprocess.run(
+            ["curl", "-L", "--fail", "--retry", "3", "-o", dest, url],
+            check=True)
+        if not os.path.exists(dest) or os.path.getsize(dest) == 0:
+            raise RuntimeError("direct URL download produced no file")
+        return dest
     out = os.path.join(workdir, "source.%(ext)s")
     cmd = [
         sys.executable, "-m", "yt_dlp",
