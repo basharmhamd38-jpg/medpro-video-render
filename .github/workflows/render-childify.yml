@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "Video URL (YouTube or direct link)"
+        description: "Video source: drive:<file_id>, Drive link, direct .mp4 URL, or YouTube (rate-limited on Actions)"
         required: true
         type: string
       mode:
@@ -91,7 +91,7 @@ jobs:
       - name: Install ffmpeg + python deps
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          pip install -q yt-dlp opencv-python-headless numpy
+          pip install -q yt-dlp gdown opencv-python-headless numpy
       - name: Cache SAM checkpoint (2.27GB)
         if: inputs.mode == 'sam'
         uses: actions/cache@v4
