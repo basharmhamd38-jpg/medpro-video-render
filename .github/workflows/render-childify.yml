@@ -127,7 +127,7 @@ jobs:
           # upgrades that break the pin; its runtime deps are listed here.
           pip install -q yt-dlp gdown dlib-bin \
             "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
-          pip install -q --no-deps "mediapipe==0.10.14"
+          pip install -q --no-deps "mediapipe==0.10.15"
           pip install -q absl-py attrs flatbuffers "protobuf>=3.20,<5" matplotlib
           python3 - <<'PY'
           import cv2, mediapipe as mp, dlib
