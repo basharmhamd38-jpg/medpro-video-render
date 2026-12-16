@@ -251,7 +251,7 @@ jobs:
           pip install -q "diffusers>=0.31" "transformers>=4.44,!=4.57.0" \
             accelerate "peft>=0.17" safetensors huggingface_hub pillow \
             pyyaml wandb datasets "open_clip_torch>=2.24" lpips pytorch_msssim \
-            "timm==0.8.13.dev0"
+            "timm==0.8.13.dev0" "ultralytics==8.1.0" lapx
           git clone --depth 1 https://github.com/byliutao/Cradle2Cane Cradle2Cane
           mkdir -p pretrained_models
           curl -L --retry 3 -o pretrained_models/shape_predictor_68_face_landmarks.dat \
