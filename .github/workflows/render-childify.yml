@@ -190,19 +190,32 @@ jobs:
                                           self.negative_slope, self.scale)
           ''')
           (op / "upfirdn2d.py").write_text('''
+          # Exact pure-PyTorch port of SAM upfirdn2d_native. CRITICAL:
+          # upsampling must ZERO-INSERT, not nearest-neighbor: StyleGAN
+          # blur kernels are scaled by factor**2 to compensate for the
+          # inserted zeros, so nearest upsampling multiplies gain ~4x
+          # per layer and saturates the generator into color blobs.
           import torch
           from torch import nn
           from torch.nn import functional as F
 
           def upfirdn2d(input, kernel, up=1, down=1, pad=(0, 0)):
-              if up > 1:
-                  input = F.interpolate(input, scale_factor=up, mode="nearest")
-              if pad != (0, 0):
-                  input = F.pad(input, (pad[0], pad[1], pad[0], pad[1]))
-              k = kernel.view(1, 1, kernel.shape[0], kernel.shape[1])
-              k = k.repeat(input.shape[1], 1, 1, 1).to(input.dtype)
-              out = F.conv2d(input, k, stride=down, groups=input.shape[1])
-              return out
+              pad_x0, pad_x1 = pad
+              pad_y0, pad_y1 = pad
+              batch, channel, in_h, in_w = input.shape
+              kernel_h, kernel_w = kernel.shape
+              out = input.view(batch, channel, in_h, 1, in_w, 1)
+              out = F.pad(out, [0, up - 1, 0, 0, 0, up - 1, 0, 0])
+              out = out.view(batch, channel, in_h * up, in_w * up)
+              out = F.pad(out, [max(pad_x0, 0), max(pad_x1, 0),
+                                max(pad_y0, 0), max(pad_y1, 0)])
+              out = out[:, :,
+                        max(-pad_y0, 0):out.shape[2] - max(-pad_y1, 0),
+                        max(-pad_x0, 0):out.shape[3] - max(-pad_x1, 0)]
+              w = torch.flip(kernel, [0, 1]).view(1, 1, kernel_h, kernel_w)
+              w = w.repeat(channel, 1, 1, 1).to(input.dtype)
+              out = F.conv2d(out, w, groups=channel)
+              return out[:, :, ::down, ::down]
 
           class UpFirDn2d(nn.Module):
               def __init__(self, kernel, up=1, down=1, pad=(0, 0)):
