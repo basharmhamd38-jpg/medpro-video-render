@@ -8,11 +8,11 @@ on:
         required: true
         type: string
       mode:
-        description: "warp = fast, sam = quality age transformation (slow CPU)"
+        description: "warp = fast, sam = StyleGAN, cradle = Cradle2Cane SDXL-Turbo two-pass (strongest, very slow CPU)"
         required: false
         default: warp
         type: choice
-        options: [warp, sam]
+        options: [warp, sam, cradle]
       target_age:
         description: "SAM fixed age (only when age_min == age_max)"
         required: false
@@ -29,7 +29,7 @@ on:
         default: "13"
         type: string
       keyframe_every:
-        description: "SAM: run model every Nth frame, re-warp cached face between"
+        description: "sam/cradle: run model every Nth frame, re-warp cached face between (cradle: use >=10)"
         required: false
         default: "5"
         type: string
@@ -52,6 +52,11 @@ on:
         description: "Run only this shard index (empty = all shards); for re-running one failed shard"
         required: false
         default: ""
+        type: string
+      max_engine_runs:
+        description: "Cap model runs per shard (0 = unlimited); cradle first test: 1-3"
+        required: false
+        default: "0"
         type: string
       fps:
         description: "Output fps"
@@ -228,6 +233,66 @@ jobs:
           ''')
           print("CPU op fallbacks written")
           PY
+
+      - name: Cache Cradle2Cane models (~8GB fp16 files)
+        if: inputs.mode == 'cradle'
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: cradle2cane-models-v1
+      - name: Install Cradle2Cane engine (CPU float32)
+        if: inputs.mode == 'cradle'
+        run: |
+          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          # infer.py -> lib.utils.train_utils imports wandb/datasets/
+          # open_clip/lpips/pytorch_msssim at module level even though
+          # inference only needs diffusers+transformers+peft; install
+          # the import surface, skip xformers/carvekit/ultralytics.
+          pip install -q "diffusers>=0.31" "transformers>=4.44,!=4.57.0" \
+            accelerate "peft>=0.17" safetensors huggingface_hub pillow \
+            pyyaml wandb datasets open_clip_torch lpips pytorch_msssim \
+            timm
+          git clone --depth 1 https://github.com/byliutao/Cradle2Cane Cradle2Cane
+          mkdir -p pretrained_models
+          curl -L --retry 3 -o pretrained_models/shape_predictor_68_face_landmarks.dat \
+            https://github.com/italojs/facial-landmarks-recognition/raw/master/shape_predictor_68_face_landmarks.dat
+          curl -L --retry 3 -o pretrained_models/age_deploy.prototxt \
+            https://raw.githubusercontent.com/spmallick/learnopencv/master/AgeGender/age_deploy.prototxt
+          curl -L --retry 3 -o pretrained_models/age_net.caffemodel \
+            https://github.com/GilLevi/AgeGenderDeepLearning/raw/master/models/age_net.caffemodel
+          curl -L --retry 3 -o pretrained_models/gender_deploy.prototxt \
+            https://raw.githubusercontent.com/spmallick/learnopencv/master/AgeGender/gender_deploy.prototxt
+          curl -L --retry 3 -o pretrained_models/gender_net.caffemodel \
+            https://github.com/GilLevi/AgeGenderDeepLearning/raw/master/models/gender_net.caffemodel
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          # fp16 variant files only (cast to float32 in the shard);
+          # full fp32 SDXL would be >15GB and blow the cache limit.
+          if not os.path.exists("models/sdxl-turbo/model_index.json"):
+              snapshot_download("stabilityai/sdxl-turbo",
+                  local_dir="models/sdxl-turbo",
+                  allow_patterns=["model_index.json", "scheduler/*",
+                      "tokenizer/*", "tokenizer_2/*",
+                      "text_encoder/*.json",
+                      "text_encoder/*.fp16.safetensors",
+                      "text_encoder_2/*.json",
+                      "text_encoder_2/*.fp16.safetensors",
+                      "unet/*.json", "unet/*.fp16.safetensors"])
+          if not os.path.exists("models/sdxl-vae-fp16-fix/config.json"):
+              snapshot_download("madebyollin/sdxl-vae-fp16-fix",
+                  local_dir="models/sdxl-vae-fp16-fix")
+          if not os.path.exists("models/clip-vit-large-patch14/config.json"):
+              snapshot_download("openai/clip-vit-large-patch14",
+                  local_dir="models/clip-vit-large-patch14",
+                  allow_patterns=["*.json", "*.txt",
+                      "model.safetensors"])
+          if not os.path.exists("models/Cradle2Cane/hparams.yml"):
+              snapshot_download("byliutao/Cradle2Cane",
+                  local_dir="models")
+          print("cradle models ready")
+          PY
+          du -sh models/* pretrained_models/
       - name: Re-pin opencv/numpy and verify detectors + ffprobe
         # torch/dlib installs above can upgrade numpy; restore the pinned
         # pair and fail loudly here instead of mid-render.
@@ -254,6 +319,7 @@ jobs:
             --age-min "${{ inputs.age_min }}" \
             --age-max "${{ inputs.age_max }}" \
             --keyframe-every "${{ inputs.keyframe_every }}" \
+            --max-engine-runs "${{ inputs.max_engine_runs }}" \
             --start "${{ inputs.start }}" \
             --duration "${{ inputs.duration }}" \
             --shards "${{ inputs.shards }}" \
