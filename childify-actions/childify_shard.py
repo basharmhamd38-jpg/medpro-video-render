@@ -779,6 +779,8 @@ class SamChildifier:
                         continue  # no transformed face to blend
             else:
                 self.stats["cache_rewarps"] += 1
+            if tid not in self.cache:
+                continue
             face = self.cache[tid]
             warped = cv2.warpPerspective(face, m_inv, (w, h),
                                          flags=cv2.INTER_LINEAR,
