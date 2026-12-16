@@ -736,7 +736,47 @@ class SamChildifier:
         arr = np.clip((arr + 1.0) * 127.5, 0, 255).astype(np.uint8)
         rgb_out = np.transpose(arr, (1, 2, 0))
         bgr = cv2.cvtColor(rgb_out, cv2.COLOR_RGB2BGR)
-        return cv2.resize(bgr, (256, 256), interpolation=cv2.INTER_AREA)
+        face = cv2.resize(bgr, (256, 256), interpolation=cv2.INTER_AREA)
+        return self._childify_post(face)
+
+    @staticmethod
+    def _childify_post(face):
+        """Child proportions + skin smoothing on aligned 256 face.
+
+        SAM alone makes a younger adult; children differ in proportions:
+        bigger eyes, fuller cheeks, smaller jaw/chin, smoother skin.
+        Applied as a smooth remap in aligned space so it is consistent
+        per cached keyframe.
+        """
+        h, w = face.shape[:2]
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        cx = w / 2.0
+        # smaller jaw/chin: squeeze lower face horizontally toward centre,
+        # ramping from y=150 (cheekbones) to chin
+        t = np.clip((yy - 150.0) / 90.0, 0, 1)
+        squeeze = 1.0 - 0.13 * t * t
+        src_x = cx + (xx - cx) / squeeze
+        src_y = yy.copy()
+        # fuller cheeks: bulge outward around y=140-185
+        cheek = np.exp(-((yy - 162.0) / 34.0) ** 2)
+        src_x = cx + (src_x - cx) * (1.0 - 0.05 * cheek)
+        # bigger eyes: local magnification around aligned eye centres
+        for ex, ey in ((92.0, 112.0), (164.0, 112.0)):
+            dx, dy = xx - ex, yy - ey
+            r2 = dx * dx + dy * dy
+            fall = np.exp(-r2 / (2 * 30.0 ** 2))
+            src_x -= dx * 0.14 * fall
+            src_y -= dy * 0.14 * fall
+        warped = cv2.remap(face, src_x, src_y, cv2.INTER_LINEAR,
+                           borderMode=cv2.BORDER_REPLICATE)
+        # smooth child skin, keep edges: bilateral + gentle blend
+        smooth = cv2.bilateralFilter(warped, 9, 55, 55)
+        out = cv2.addWeighted(warped, 0.45, smooth, 0.55, 0)
+        # slight freshness: brightness/saturation lift
+        hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV).astype(np.float32)
+        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.08, 0, 255)
+        hsv[:, :, 2] = np.clip(hsv[:, :, 2] * 1.04 + 3, 0, 255)
+        return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
 
     def process(self, frame, tracks):
         self.frame_idx += 1
@@ -931,7 +971,47 @@ class CradleChildifier(SamChildifier):
         if out.size == 0 or not np.isfinite(out).all():
             raise RuntimeError("Cradle2Cane output empty/non-finite")
         bgr = cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
-        return cv2.resize(bgr, (256, 256), interpolation=cv2.INTER_AREA)
+        face = cv2.resize(bgr, (256, 256), interpolation=cv2.INTER_AREA)
+        return self._childify_post(face)
+
+    @staticmethod
+    def _childify_post(face):
+        """Child proportions + skin smoothing on aligned 256 face.
+
+        SAM alone makes a younger adult; children differ in proportions:
+        bigger eyes, fuller cheeks, smaller jaw/chin, smoother skin.
+        Applied as a smooth remap in aligned space so it is consistent
+        per cached keyframe.
+        """
+        h, w = face.shape[:2]
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        cx = w / 2.0
+        # smaller jaw/chin: squeeze lower face horizontally toward centre,
+        # ramping from y=150 (cheekbones) to chin
+        t = np.clip((yy - 150.0) / 90.0, 0, 1)
+        squeeze = 1.0 - 0.13 * t * t
+        src_x = cx + (xx - cx) / squeeze
+        src_y = yy.copy()
+        # fuller cheeks: bulge outward around y=140-185
+        cheek = np.exp(-((yy - 162.0) / 34.0) ** 2)
+        src_x = cx + (src_x - cx) * (1.0 - 0.05 * cheek)
+        # bigger eyes: local magnification around aligned eye centres
+        for ex, ey in ((92.0, 112.0), (164.0, 112.0)):
+            dx, dy = xx - ex, yy - ey
+            r2 = dx * dx + dy * dy
+            fall = np.exp(-r2 / (2 * 30.0 ** 2))
+            src_x -= dx * 0.14 * fall
+            src_y -= dy * 0.14 * fall
+        warped = cv2.remap(face, src_x, src_y, cv2.INTER_LINEAR,
+                           borderMode=cv2.BORDER_REPLICATE)
+        # smooth child skin, keep edges: bilateral + gentle blend
+        smooth = cv2.bilateralFilter(warped, 9, 55, 55)
+        out = cv2.addWeighted(warped, 0.45, smooth, 0.55, 0)
+        # slight freshness: brightness/saturation lift
+        hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV).astype(np.float32)
+        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.08, 0, 255)
+        hsv[:, :, 2] = np.clip(hsv[:, :, 2] * 1.04 + 3, 0, 255)
+        return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
 
 
 
