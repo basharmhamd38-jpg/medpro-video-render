@@ -9,7 +9,8 @@
 | الوضع | المحرك | السرعة | الجودة |
 |---|---|---|---|
 | `warp` | OpenCV warp محلي على الوجه | سريع | معتدلة، ملامح محفوظة |
-| `sam` | SAM (StyleGAN age transformation) لعمر مستهدف | بطيء على CPU | الأقوى: وجه طفل حقيقي بنفس الهوية |
+| `sam` | SAM (StyleGAN age transformation) لعمر مستهدف | بطيء على CPU | وجه أصغر بنفس الهوية |
+| `cradle` | Cradle2Cane (NeurIPS 2025، SDXL-Turbo مرحلتين) | بطيء جداً على CPU (دقائق/وجه) | الأقوى: تحويل عمر حقيقي بهوية محفوظة |
 
 ### وضع SAM
 
@@ -48,7 +49,7 @@
    - `.github/workflows/render-childify.yml` ← أخيراً
 2. من تبويب Actions اختر **Render childify (characters to children)** ثم Run workflow:
    - `video_url`: رابط الفيديو (يوتيوب أو رابط مباشر)
-   - `mode`: `warp` سريع أو `sam` جودة
+   - `mode`: `warp` سريع، `sam`، أو `cradle` الأقوى (أول اختبار: `only_shard=0` + `max_engine_runs=2` + `keyframe_every=10`)
    - `age_min` / `age_max`: مجال أعمار الأطفال حسب عمر الشخصية
      (افتراضي 5–13: الشاب 5–6، الكبير 12–13)
    - `target_age`: عمر ثابت لكل الوجوه، فقط إذا `age_min == age_max`
