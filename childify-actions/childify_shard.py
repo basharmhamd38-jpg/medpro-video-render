@@ -347,6 +347,9 @@ class SamChildifier:
                              start_from_latent_avg=True,
                              learn_in_w=False, output_size=256)
         else:
+            if isinstance(opts, dict):
+                from argparse import Namespace
+                opts = Namespace(**opts)
             opts.checkpoint_path = checkpoint
             opts.device = "cpu"
             opts.resize_outputs = True
