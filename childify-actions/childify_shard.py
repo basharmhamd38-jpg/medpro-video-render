@@ -887,7 +887,7 @@ class CradleChildifier(SamChildifier):
         print("loading Cradle2Cane (SDXL-Turbo fp32 CPU)...", flush=True)
         t0 = time.time()
         self.config = config
-        self.models = load_models_for_infer(config, "cpu", torch.float32)
+        self.models = load_models_for_infer(config, "cpu", torch.bfloat16)
         self.models["pipeline"].set_progress_bar_config(disable=True)
         print(f"Cradle2Cane loaded in {time.time()-t0:.0f}s; "
               f"age range {self.age_min:g}-{self.age_max:g}, "
@@ -919,7 +919,7 @@ class CradleChildifier(SamChildifier):
         with torch.no_grad():
             result = self._single_infer(
                 config=self.config, models=self.models,
-                weight_dtype=torch.float32, labels=labels,
+                weight_dtype=torch.bfloat16, labels=labels,
                 input_image=pil, target_ages=int(round(target_age)),
                 generator=generator, save_combine=False)
         secs = self._time.time() - t0
