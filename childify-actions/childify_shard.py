@@ -845,6 +845,17 @@ class CradleChildifier(SamChildifier):
                       "landmark_failures": 0, "cache_rewarps": 0,
                       "engine_seconds": 0.0, "gender_fallbacks": 0}
         sys.path.insert(0, os.path.abspath(cradle_dir))
+        # Circular import in Cradle2Cane: infer.py imports
+        # lib.utils.train_utils at top, and train_utils does
+        # `from infer import infer_image_with_ID, load_models_for_infer`.
+        # Importing infer first leaves it partially initialized (its
+        # functions not yet defined) when train_utils asks for them.
+        # Importing train_utils FIRST works, exactly as running infer.py
+        # as a script does: train_utils triggers a full load of infer,
+        # whose `from lib.utils import train_utils` only needs the
+        # (partial) module object, so infer finishes defining its
+        # functions and train_utils then imports them successfully.
+        import lib.utils.train_utils  # noqa: F401  (breaks the cycle)
         from infer import load_models_for_infer, single_infer
         self._single_infer = single_infer
         hparams = os.path.join(models_dir, "Cradle2Cane", "hparams.yml")
