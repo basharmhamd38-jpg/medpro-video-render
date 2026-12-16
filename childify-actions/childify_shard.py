@@ -7,8 +7,14 @@ Per frame, for each detected face:
   * eyes enlarged (local warp around detected eyes)
   * cheeks rounded / jaw softened (lower-face warp + smoothing)
   * skin smoothed inside the face ellipse, rosy cheeks added
-Clothes, background and audio are untouched. No face -> frame passes through.
-Optional cartoonize pass (OpenCV stylization + edges) after childify.
+Clothes, background and audio are untouched. Detection is MediaPipe
+FaceDetection (short-range + full-range models, low 0.30 confidence,
+on an upscaled frame) augmented by dlib HOG with upsampling and a
+low-threshold Haar fallback, merged by NMS and tracked across frames --
+Haar alone missed the small/profile faces in episode scenes. Per-shard
+summary logs faces detected vs faces actually transformed; SAM mode
+FAILS the shard if 0 faces were transformed (no silent pass-through of
+the original faces). Optional cartoonize pass after childify.
 
 Modes:
   warp  fast OpenCV warp (default)
@@ -104,33 +110,240 @@ def probe(path):
 
 
 # ---------------------------------------------------------------- detection
+def _iou(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    x0, y0 = max(ax, bx), max(ay, by)
+    x1, y1 = min(ax + aw, bx + bw), min(ay + ah, by + bh)
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    inter = (x1 - x0) * (y1 - y0)
+    return inter / max(aw * ah + bw * bh - inter, 1e-6)
+
+
+def _nms(detections, iou_thresh=0.35):
+    """Merge duplicate boxes from different detectors, best score first."""
+    kept = []
+    for det in sorted(detections, key=lambda d: -d["score"]):
+        if all(_iou(det["box"], k["box"]) < iou_thresh for k in kept):
+            kept.append(det)
+    return kept
+
+
 class FaceTracker:
-    """Haar face+eye detection with temporal smoothing to avoid jitter."""
+    """MediaPipe (short+full range) + dlib HOG upsample + Haar detection.
+
+    Haar alone missed small/profile faces in wide episode shots and the
+    old code downscaled frames to 640px wide before detecting, shrinking
+    faces further. Now: MediaPipe FaceDetection model_selection 0 (short
+    range) and 1 (full range) at low 0.30 confidence on a frame upscaled
+    toward 1920px wide, augmented by dlib HOG with 1x upsampling (every
+    3rd frame, or every frame if MediaPipe is unavailable) and a
+    low-threshold Haar pass when nothing else fired. Boxes are merged by
+    NMS, matched to tracks by nearest centre and EMA-smoothed; a track
+    survives up to 10 missed frames for re-identification but is only
+    returned for transforming while miss <= 3.
+    """
 
     def __init__(self):
-        base = cv2.data.haarcascades
-        self.face = cv2.CascadeClassifier(base + "haarcascade_frontalface_default.xml")
-        self.eye = cv2.CascadeClassifier(base + "haarcascade_eye.xml")
-        self.tracks = []  # list of dicts {id, box: np.array float, eyes: [...], miss: int}
+        self.tracks = []  # {id, box, raw_box, eyes, miss, source}
         self.next_id = 0
+        self.frame_idx = 0
+        self.stats = {"frames": 0, "frames_with_detection": 0,
+                      "faces_detected": 0, "tracks_created": 0,
+                      "by_source": {}}
+        # MediaPipe primary detector (installed by the workflow)
+        self.mp_detectors = []
+        try:
+            import mediapipe as mp
+            for model_selection in (0, 1):  # short range, full range
+                self.mp_detectors.append(
+                    mp.solutions.face_detection.FaceDetection(
+                        model_selection=model_selection,
+                        min_detection_confidence=0.30))
+            print("face detection: MediaPipe short+full range @0.30",
+                  flush=True)
+        except Exception as exc:
+            print(f"WARNING MediaPipe unavailable ({exc}); "
+                  "falling back to dlib HOG + Haar", flush=True)
+        # dlib HOG augment (dlib-bin in workflow; also needed for SAM)
+        self.dlib_detector = None
+        try:
+            import dlib
+            self.dlib_detector = dlib.get_frontal_face_detector()
+        except Exception as exc:
+            print(f"WARNING dlib unavailable ({exc})", flush=True)
+        # Haar last-resort fallback (low thresholds, upscaled frame)
+        self.face_cascade = None
+        self.eye_cascade = None
+        try:
+            base = cv2.data.haarcascades
+            self.face_cascade = cv2.CascadeClassifier(
+                base + "haarcascade_frontalface_default.xml")
+            self.eye_cascade = cv2.CascadeClassifier(
+                base + "haarcascade_eye.xml")
+            self.profile_cascade = cv2.CascadeClassifier(
+                base + "haarcascade_profileface.xml")
+        except Exception as exc:
+            print(f"WARNING Haar unavailable ({exc})", flush=True)
+            self.profile_cascade = None
+        if not self.mp_detectors and self.dlib_detector is None \
+                and self.face_cascade is None:
+            raise RuntimeError("no face detector available "
+                               "(mediapipe/dlib/opencv all failed)")
 
-    def update(self, frame):
+    # -- individual detectors: each returns [{box, eyes, score, source}]
+    def _detect_mediapipe(self, frame):
+        h, w = frame.shape[:2]
+        factor = min(2.0, 1920.0 / max(w, 1)) if w < 1920 else 1.0
+        if factor > 1.0:
+            big = cv2.resize(frame, (int(w * factor), int(h * factor)),
+                             interpolation=cv2.INTER_LINEAR)
+        else:
+            big = frame
+        rgb = cv2.cvtColor(big, cv2.COLOR_BGR2RGB)
+        rgb.flags.writeable = False
+        out = []
+        for det in self.mp_detectors:
+            try:
+                results = det.process(rgb)
+            except Exception as exc:
+                print(f"MediaPipe process failed: {exc}", flush=True)
+                continue
+            for d in (results.detections or []):
+                bb = d.location_data.relative_bounding_box
+                box = np.array([bb.xmin * w, bb.ymin * h,
+                                bb.width * w, bb.height * h],
+                               dtype=np.float64)
+                if box[2] < 12 or box[3] < 12:
+                    continue
+                eyes = []
+                kps = d.location_data.relative_keypoints
+                if len(kps) >= 2:  # right eye, left eye, nose, mouth, ears
+                    for kp in kps[:2]:
+                        eyes.append((kp.x * w, kp.y * h,
+                                     max(box[2], box[3]) * 0.11))
+                score = float(d.score[0]) if d.score else 0.5
+                out.append({"box": box, "eyes": eyes, "score": score,
+                            "source": "mediapipe"})
+        return out
+
+    def _detect_dlib(self, frame):
+        if self.dlib_detector is None:
+            return []
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        out = []
+        try:
+            # 1x upsampling catches faces half the usual HOG minimum size
+            rects, scores, _ = self.dlib_detector.run(gray, 1, -0.5)
+        except Exception:
+            rects, scores = self.dlib_detector(gray, 1), None
+        for i, r in enumerate(rects):
+            box = np.array([r.left(), r.top(), r.width(), r.height()],
+                           dtype=np.float64)
+            if box[2] < 12 or box[3] < 12:
+                continue
+            score = 0.45
+            if scores is not None and i < len(scores):
+                score = 0.45 + min(0.4, max(0.0, float(scores[i])) * 0.2)
+            out.append({"box": box, "eyes": [], "score": score,
+                        "source": "dlib"})
+        return out
+
+    def _detect_haar(self, frame):
+        if self.face_cascade is None:
+            return []
+        h, w = frame.shape[:2]
+        factor = min(2.0, 1920.0 / max(w, 1)) if w < 1920 else 1.0
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         gray = cv2.equalizeHist(gray)
-        h, w = gray.shape
-        scale = 640.0 / max(w, 1) if w > 640 else 1.0
-        small = cv2.resize(gray, None, fx=scale, fy=scale) if scale < 1 else gray
-        min_size = max(28, int(min(h, w) * 0.05 * scale))
-        boxes = self.face.detectMultiScale(
-            small, scaleFactor=1.12, minNeighbors=5,
-            minSize=(min_size, min_size))
-        detected = []
-        for (x, y, bw, bh) in boxes:
-            box = np.array([x / scale, y / scale, bw / scale, bh / scale], dtype=np.float64)
-            detected.append(box)
-        # match to existing tracks (nearest centre), smooth with EMA
+        if factor > 1.0:
+            gray = cv2.resize(gray, (int(w * factor), int(h * factor)),
+                              interpolation=cv2.INTER_LINEAR)
+        min_size = max(20, int(min(h, w) * 0.035 * factor))
+        out = []
+        cascades = [self.face_cascade]
+        if self.profile_cascade is not None:
+            cascades.append(self.profile_cascade)
+        for cascade in cascades:
+            for flip in (False, True):
+                img = cv2.flip(gray, 1) if flip else gray
+                boxes = cascade.detectMultiScale(
+                    img, scaleFactor=1.08, minNeighbors=3,
+                    minSize=(min_size, min_size))
+                for (x, y, bw, bh) in boxes:
+                    if flip:
+                        x = gray.shape[1] - x - bw
+                    box = np.array([x / factor, y / factor,
+                                    bw / factor, bh / factor],
+                                   dtype=np.float64)
+                    out.append({"box": box, "eyes": [], "score": 0.35,
+                                "source": "haar"})
+                if not flip and cascade is self.face_cascade:
+                    break  # frontal cascade: one pass is enough
+        return out
+
+    def _detect(self, frame):
+        detections = []
+        if self.mp_detectors:
+            detections += self._detect_mediapipe(frame)
+        # dlib augments MediaPipe (profile/small misses); every frame when
+        # MediaPipe is missing or found nothing, else every 3rd frame.
+        if self.dlib_detector is not None and (
+                not detections or self.frame_idx % 3 == 0):
+            detections += self._detect_dlib(frame)
+        if not detections:
+            detections += self._detect_haar(frame)
+        return _nms(detections)
+
+    @staticmethod
+    def _expand(box, frame_shape):
+        """Tight detector box -> head box (forehead/chin included)."""
+        h, w = frame_shape[:2]
+        x, y, bw, bh = box
+        x0 = max(0.0, x - bw * 0.16)
+        y0 = max(0.0, y - bh * 0.28)
+        x1 = min(float(w), x + bw * 1.16)
+        y1 = min(float(h), y + bh * 1.14)
+        return np.array([x0, y0, max(x1 - x0, 1.0), max(y1 - y0, 1.0)],
+                        dtype=np.float64)
+
+    def _eyes_for(self, frame, tr):
+        if tr["eyes"]:
+            return tr["eyes"]
+        x, y, bw, bh = [int(v) for v in tr["box"]]
+        x, y = max(x, 0), max(y, 0)
+        if self.eye_cascade is not None:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            roi = gray[y:y + int(bh * 0.62), x:x + bw]
+            if roi.size:
+                found = self.eye_cascade.detectMultiScale(
+                    roi, scaleFactor=1.12, minNeighbors=4,
+                    minSize=(max(8, bw // 10), max(8, bw // 10)))
+                eyes = [(x + ex + ew / 2.0, y + ey + eh / 2.0,
+                         max(ew, eh) * 0.62)
+                        for (ex, ey, ew, eh)
+                        in sorted(found, key=lambda e: e[0])[:2]]
+                if eyes:
+                    return eyes
+        # anatomical fallback: eyes at 38% height, 32%/68% width
+        return [(x + bw * 0.32, y + bh * 0.38, bw * 0.11),
+                (x + bw * 0.68, y + bh * 0.38, bw * 0.11)]
+
+    def update(self, frame):
+        self.frame_idx += 1
+        self.stats["frames"] += 1
+        detections = self._detect(frame)
+        if detections:
+            self.stats["frames_with_detection"] += 1
+            self.stats["faces_detected"] += len(detections)
+            for d in detections:
+                src = self.stats["by_source"]
+                src[d["source"]] = src.get(d["source"], 0) + 1
         used = set()
-        for box in detected:
+        for det in detections:
+            raw = det["box"]
+            box = self._expand(raw, frame.shape)
             centre = box[:2] + box[2:] / 2
             best, best_d = None, 1e18
             for i, tr in enumerate(self.tracks):
@@ -140,40 +353,31 @@ class FaceTracker:
                 d = float(np.linalg.norm(centre - tc))
                 if d < best_d:
                     best, best_d = i, d
-            if best is not None and best_d < max(box[2], box[3]):
+            if best is not None and best_d < max(box[2], box[3]) * 1.2:
                 tr = self.tracks[best]
                 tr["box"] = 0.55 * tr["box"] + 0.45 * box
+                tr["raw_box"] = 0.55 * tr["raw_box"] + 0.45 * raw
+                if det["eyes"]:
+                    tr["eyes"] = det["eyes"]
                 tr["miss"] = 0
+                tr["source"] = det["source"]
                 used.add(best)
             else:
                 self.tracks.append({"id": self.next_id, "box": box,
-                                    "eyes": [], "miss": 0})
+                                    "raw_box": raw, "eyes": det["eyes"],
+                                    "miss": 0, "source": det["source"]})
                 self.next_id += 1
+                self.stats["tracks_created"] += 1
                 used.add(len(self.tracks) - 1)
         for i, tr in enumerate(self.tracks):
             if i not in used:
                 tr["miss"] += 1
-        self.tracks = [t for t in self.tracks if t["miss"] <= 4]
-        # eyes per track (upper half of face)
-        for tr in self.tracks:
-            x, y, bw, bh = [int(v) for v in tr["box"]]
-            x, y = max(x, 0), max(y, 0)
-            roi = gray[y:y + int(bh * 0.62), x:x + bw]
-            eyes = []
-            if roi.size:
-                found = self.eye.detectMultiScale(
-                    roi, scaleFactor=1.15, minNeighbors=6,
-                    minSize=(max(10, bw // 9), max(10, bw // 9)))
-                for (ex, ey, ew, eh) in sorted(found, key=lambda e: e[0])[:2]:
-                    eyes.append((x + ex + ew / 2.0, y + ey + eh / 2.0,
-                                 max(ew, eh) * 0.62))
-            if eyes:
-                tr["eyes"] = eyes
-            elif not tr["eyes"]:
-                # anatomical fallback: eyes at 38% height, 32%/68% width
-                tr["eyes"] = [(x + bw * 0.32, y + bh * 0.38, bw * 0.11),
-                              (x + bw * 0.68, y + bh * 0.38, bw * 0.11)]
-        return self.tracks
+        self.tracks = [t for t in self.tracks if t["miss"] <= 10]
+        live = [t for t in self.tracks if t["miss"] <= 3]
+        for tr in live:
+            if not tr["eyes"]:
+                tr["eyes"] = self._eyes_for(frame, tr)
+        return live
 
 
 # ---------------------------------------------------------------- warp
@@ -359,6 +563,9 @@ class SamChildifier:
             p.requires_grad = False
         self.cache = {}  # track id -> aligned output face (256x256 BGR)
         self.frame_idx = 0
+        self.stats = {"faces_attempted": 0, "faces_transformed": 0,
+                      "sam_runs": 0, "sam_failures": 0,
+                      "landmark_failures": 0, "cache_rewarps": 0}
         if self.age_min == self.age_max:
             age_desc = f"fixed target_age={self.target_age}"
         else:
@@ -444,9 +651,13 @@ class SamChildifier:
         mask_al = cv2.GaussianBlur(mask_al, (0, 0), sigmaX=14)
         out = frame.astype(np.float32)
         for tr in tracks:
+            self.stats["faces_attempted"] += 1
             try:
-                lm = self._landmarks(frame, tr["box"])
+                # tight detector box suits the landmark predictor better
+                # than the expanded head box
+                lm = self._landmarks(frame, tr.get("raw_box", tr["box"]))
             except Exception:
+                self.stats["landmark_failures"] += 1
                 continue
             quad = self._quad(lm)
             m_fwd = cv2.getPerspectiveTransform(quad, dst)
@@ -459,10 +670,15 @@ class SamChildifier:
                                               borderMode=cv2.BORDER_REPLICATE)
                 try:
                     target = self._target_age_for(tid, aligned)
+                    self.stats["sam_runs"] += 1
                     self.cache[tid] = self._run_sam(aligned, target)
-                except Exception as exc:  # keep original face on failure
+                except Exception as exc:
+                    self.stats["sam_failures"] += 1
                     print(f"SAM failed track {tid}: {exc}", flush=True)
-                    continue
+                    if tid not in self.cache:
+                        continue  # no transformed face to blend
+            else:
+                self.stats["cache_rewarps"] += 1
             face = self.cache[tid]
             warped = cv2.warpPerspective(face, m_inv, (w, h),
                                          flags=cv2.INTER_LINEAR,
@@ -472,6 +688,7 @@ class SamChildifier:
                                        borderMode=cv2.BORDER_CONSTANT)
             m = np.clip(mask, 0, 1)[:, :, None]
             out = out * (1 - m) + warped.astype(np.float32) * m
+            self.stats["faces_transformed"] += 1
         live = {tr["id"] for tr in tracks}
         self.cache = {k: v for k, v in self.cache.items() if k in live}
         self.age_estimates = {k: v for k, v in self.age_estimates.items()
@@ -527,7 +744,10 @@ def main():
 
     workdir = os.path.dirname(os.path.abspath(args.out)) or "."
     os.makedirs(workdir, exist_ok=True)
-    src = download(args.url, workdir)
+    # source lives outside the artifact dir so out/*.mp4 is output-only
+    src_dir = os.path.join(workdir, "_src")
+    os.makedirs(src_dir, exist_ok=True)
+    src = download(args.url, src_dir)
     width, height, has_audio, total = probe(src)
     # even dimensions for x264
     width -= width % 2
@@ -566,7 +786,7 @@ def main():
                             age_proto=args.age_proto,
                             age_model=args.age_model)
     frame_bytes = width * height * 3
-    count = faces_seen = 0
+    count = faces_seen = warp_transformed = 0
     while True:
         raw = decode.stdout.read(frame_bytes)
         if len(raw) < frame_bytes:
@@ -575,20 +795,57 @@ def main():
         tracks = tracker.update(frame)
         if tracks:
             faces_seen += 1
-            frame = (sam.process(frame, tracks) if sam is not None
-                     else childify_frame(frame, tracks))
+            if sam is not None:
+                frame = sam.process(frame, tracks)
+            else:
+                frame = childify_frame(frame, tracks)
+                warp_transformed += len(tracks)
         if args.cartoonize:
             frame = cartoonize(frame)
         encode.stdin.write(frame.tobytes())
         count += 1
         if count % 100 == 0:
-            print(f"  {count} frames, faces in {faces_seen}", flush=True)
+            print(f"  {count} frames, faces in {faces_seen}, "
+                  f"detected={tracker.stats['faces_detected']}", flush=True)
     decode.wait()
     encode.stdin.close()
     encode.wait()
     if encode.returncode != 0 or count == 0:
         raise SystemExit(f"encode failed rc={encode.returncode} frames={count}")
-    print(f"done: {count} frames -> {args.out}", flush=True)
+    transformed = (sam.stats["faces_transformed"] if sam is not None
+                   else warp_transformed)
+    summary = {
+        "shard": args.shard, "shards": args.shards, "mode": args.mode,
+        "frames": count, "frames_with_faces": faces_seen,
+        "faces_detected": tracker.stats["faces_detected"],
+        "frames_with_detection": tracker.stats["frames_with_detection"],
+        "unique_tracks": tracker.stats["tracks_created"],
+        "detections_by_source": tracker.stats["by_source"],
+        "faces_transformed": transformed,
+    }
+    if sam is not None:
+        summary.update({k: sam.stats[k] for k in
+                        ("faces_attempted", "sam_runs", "sam_failures",
+                         "landmark_failures", "cache_rewarps")})
+    print("CHILDIFY_SUMMARY " + json.dumps(summary), flush=True)
+    if args.mode == "sam" and transformed == 0:
+        # Never ship an unchanged video as a successful childify shard.
+        try:
+            os.remove(args.out)
+        except OSError:
+            pass
+        raise SystemExit(
+            f"shard {args.shard} FAILED: SAM transformed 0 faces "
+            f"(detected={summary['faces_detected']} "
+            f"tracks={summary['unique_tracks']} "
+            f"sam_failures={summary.get('sam_failures')} "
+            f"landmark_failures={summary.get('landmark_failures')}); "
+            "refusing silent pass-through of original faces")
+    if transformed == 0:
+        print("WARNING: 0 faces transformed in this shard", flush=True)
+    print(f"done: {count} frames, faces_detected="
+          f"{summary['faces_detected']}, faces_transformed={transformed} "
+          f"-> {args.out}", flush=True)
 
 
 if __name__ == "__main__":
