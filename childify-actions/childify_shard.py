@@ -557,7 +557,40 @@ class SamChildifier:
             opts.checkpoint_path = checkpoint
             opts.device = "cpu"
             opts.resize_outputs = True
+        # Loud weight-load verification: pSp loads the encoder with
+        # strict=False, so a key-prefix mismatch (e.g. 'module.encoder.')
+        # would silently leave the encoder RANDOM and produce saturated
+        # color blobs. Compare checkpoint keys against the built model.
+        state = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else {}
+        ckpt_keys = [k for k in state if isinstance(k, str)]
+        prefixes = {}
+        for k in ckpt_keys:
+            prefixes[k.split(".")[0]] = prefixes.get(k.split(".")[0], 0) + 1
+        print(f"SAM checkpoint: {len(ckpt_keys)} tensors, top-level "
+              f"prefixes={prefixes}, latent_avg={'latent_avg' in ckpt}, "
+              f"opts output_size={getattr(opts, 'output_size', None)} "
+              f"input_nc={getattr(opts, 'input_nc', None)} "
+              f"start_from_latent_avg="
+              f"{getattr(opts, 'start_from_latent_avg', None)} "
+              f"start_from_encoded_w_plus="
+              f"{getattr(opts, 'start_from_encoded_w_plus', None)}",
+              flush=True)
         self.net = pSp(opts)
+        model_keys = set(self.net.state_dict().keys())
+        loaded = model_keys.intersection(ckpt_keys)
+        missing = sorted(model_keys - set(ckpt_keys))
+        unexpected = sorted(set(ckpt_keys) - model_keys)
+        coverage = len(loaded) / max(len(model_keys), 1)
+        print(f"SAM weight coverage: {len(loaded)}/{len(model_keys)} "
+              f"model tensors ({coverage:.1%}); missing={len(missing)} "
+              f"e.g. {missing[:5]}; unexpected={len(unexpected)} "
+              f"e.g. {unexpected[:5]}", flush=True)
+        if coverage < 0.90:
+            raise RuntimeError(
+                f"SAM weights did NOT load: coverage {coverage:.1%} "
+                f"({len(loaded)}/{len(model_keys)}), prefixes={prefixes}, "
+                f"missing e.g. {missing[:5]} -- refusing to render "
+                "with random weights")
         self.net.eval()
         for p in self.net.parameters():
             p.requires_grad = False
@@ -635,6 +668,22 @@ class SamChildifier:
         if isinstance(out, (tuple, list)):
             out = out[0]
         arr = out[0].detach().cpu().numpy()  # 3xHxW in [-1,1]
+        # Output sanity gate: a healthy SAM face sits mostly inside
+        # [-1,1] with moderate std; saturated color blobs (broken
+        # weights/ops) pin most pixels at the extremes. Fail loudly
+        # instead of blending garbage over the face.
+        frac_extreme = float(np.mean(np.abs(arr) > 1.5))
+        std = float(arr.std())
+        if not np.isfinite(arr).all() or frac_extreme > 0.25 or std > 1.5:
+            raise RuntimeError(
+                f"SAM output looks like noise: std={std:.2f} "
+                f"frac|v|>1.5={frac_extreme:.2%} "
+                f"range=[{arr.min():.2f},{arr.max():.2f}]")
+        if not getattr(self, "_sanity_logged", False):
+            self._sanity_logged = True
+            print(f"SAM first output OK: std={std:.3f} "
+                  f"frac|v|>1.5={frac_extreme:.2%} "
+                  f"range=[{arr.min():.2f},{arr.max():.2f}]", flush=True)
         arr = np.clip((arr + 1.0) * 127.5, 0, 255).astype(np.uint8)
         rgb_out = np.transpose(arr, (1, 2, 0))
         bgr = cv2.cvtColor(rgb_out, cv2.COLOR_RGB2BGR)
