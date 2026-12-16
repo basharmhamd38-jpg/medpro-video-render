@@ -48,6 +48,11 @@ on:
         required: false
         default: "10"
         type: string
+      only_shard:
+        description: "Run only this shard index (empty = all shards); for re-running one failed shard"
+        required: false
+        default: ""
+        type: string
       fps:
         description: "Output fps"
         required: false
@@ -70,7 +75,14 @@ jobs:
           python3 - <<'PY'
           import json, os
           n = max(1, min(20, int("${{ inputs.shards }}")))
-          matrix = {"shard": list(range(n))}
+          only = "${{ inputs.only_shard }}".strip()
+          if only:
+              shard = int(only)
+              assert 0 <= shard < n, f"only_shard {shard} outside 0..{n-1}"
+              matrix = {"shard": [shard]}
+          else:
+              matrix = {"shard": list(range(n))}
+          print("matrix:", matrix)
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write("matrix=" + json.dumps(matrix) + "\n")
           PY
@@ -88,13 +100,46 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install ffmpeg + python deps
+      - name: Install ffmpeg (retries) + verify ffmpeg/ffprobe
+        # A shard once died mid-render with ffprobe missing after a
+        # silently partial apt install; retry and verify both binaries
+        # up front so the job fails here, loudly, not during rendering.
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          for attempt in 1 2 3; do
+            if sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; then
+              break
+            fi
+            echo "apt ffmpeg attempt $attempt failed; retrying"
+            sleep 10
+          done
+          command -v ffmpeg
+          command -v ffprobe
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+      - name: Install python deps (MediaPipe detection + dlib)
+        run: |
           # Pin: opencv >=4.11/5.x headless builds dropped cv2.CascadeClassifier
-          # (haarcascade face/eye detection); 4.10.0.84 + numpy 1.26.4 is the
+          # (haarcascade fallback); 4.10.0.84 + numpy 1.26.4 is the
           # known-good pair on python 3.11.
-          pip install -q yt-dlp gdown "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
+          # MediaPipe FaceDetection (short+full range) is the primary
+          # detector -- Haar missed small/profile episode faces.
+          # --no-deps avoids mediapipe dragging in opencv-contrib/numpy
+          # upgrades that break the pin; its runtime deps are listed here.
+          pip install -q yt-dlp gdown dlib-bin \
+            "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
+          pip install -q --no-deps "mediapipe==0.10.14"
+          pip install -q absl-py attrs flatbuffers "protobuf>=3.20,<5" matplotlib
+          python3 - <<'PY'
+          import cv2, mediapipe as mp, dlib
+          print("cv2", cv2.__version__, "mediapipe", mp.__version__,
+                "dlib", dlib.__version__)
+          assert hasattr(cv2, "CascadeClassifier")
+          for model in (0, 1):
+              det = mp.solutions.face_detection.FaceDetection(
+                  model_selection=model, min_detection_confidence=0.30)
+              det.close()
+          print("MediaPipe FaceDetection short+full range OK")
+          PY
       - name: Cache SAM checkpoint (2.27GB)
         if: inputs.mode == 'sam'
         uses: actions/cache@v4
@@ -170,12 +215,22 @@ jobs:
           ''')
           print("CPU op fallbacks written")
           PY
-      - name: Re-pin opencv/numpy and verify CascadeClassifier
+      - name: Re-pin opencv/numpy and verify detectors + ffprobe
         # torch/dlib installs above can upgrade numpy; restore the pinned
         # pair and fail loudly here instead of mid-render.
         run: |
           pip install -q "opencv-python-headless==4.10.0.84" "numpy==1.26.4"
-          python3 -c "import cv2, numpy; print('cv2', cv2.__version__, 'numpy', numpy.__version__); assert hasattr(cv2, 'CascadeClassifier'), 'cv2.CascadeClassifier missing'"
+          command -v ffmpeg && command -v ffprobe && ffprobe -version | head -1
+          python3 - <<'PY'
+          import cv2, numpy, mediapipe as mp
+          print("cv2", cv2.__version__, "numpy", numpy.__version__,
+                "mediapipe", mp.__version__)
+          assert hasattr(cv2, "CascadeClassifier"), "cv2.CascadeClassifier missing"
+          det = mp.solutions.face_detection.FaceDetection(
+              model_selection=1, min_detection_confidence=0.30)
+          det.close()
+          print("detectors OK after re-pin")
+          PY
       - name: Childify shard ${{ matrix.shard }}
         run: |
           mkdir -p out
@@ -196,5 +251,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: childify-shard-${{ matrix.shard }}
-          path: out/*.mp4
+          # output only -- never the downloaded source.mp4
+          path: |
+            out/childify-shard-*.mp4
+            !out/source.mp4
+            !out/_src/**
           if-no-files-found: error
