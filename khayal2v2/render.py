@@ -117,9 +117,9 @@ def flag_patch(d, x, y, w, side):
 def big_flag(img, x, y, w, side, t, pole_h):
     """Waving flag on a tall pole, drawn as vertical strips with sine wave."""
     d = ImageDraw.Draw(img, "RGBA")
-    h = int(w * 0.62)
-    d.line([(x, y), (x, y + pole_h)], fill=(90, 60, 35), width=10)
-    d.ellipse([x - 13, y - 26, x + 13, y], fill=(240, 180, 40))
+    h = int(w * 0.80)  # tall cloth like the reference flags
+    d.line([(x, y), (x, y + pole_h)], fill=(90, 60, 35), width=13)
+    d.ellipse([x - 16, y - 32, x + 16, y], fill=(240, 180, 40))
     strips = 26
     for i in range(strips):
         sx = x + 6 + i * (w / strips)
@@ -216,12 +216,12 @@ def paste_soldier(img, side, cx, ground_y, height, variant, phase):
 def army_block(side, phase):
     BW, BH = 1700, 1250
     img = Image.new("RGBA", (BW, BH), (0, 0, 0, 0))
-    rows = 15
+    rows = 14
     for r in range(rows):
         p = r / (rows - 1)                     # 0 back .. 1 front
-        hgt = lerp(48, 580, p ** 1.5)
-        gy = lerp(110, BH + 150, p ** 1.3)
-        spacing = hgt * 0.62
+        hgt = lerp(52, 665, p ** 1.5)
+        gy = lerp(105, BH + 60, p ** 1.3)
+        spacing = hgt * 0.66
         n = int(BW / spacing) + 2
         offset = (r % 2) * spacing / 2
         for i in range(n):
@@ -418,7 +418,9 @@ def huge_number(img, n, label, y=1560, size=170):
     d = ImageDraw.Draw(img, "RGBA")
     s = f"{n:,}"
     text(d, (540, y), s, size, fill=(255, 196, 0), stroke=14)
-    text(d, (540, y + size * 0.72), label, 84, stroke=10)
+    # label sits a full line below the digits (was 0.72*size, which
+    # overlapped the number's descenders/stroke)
+    text(d, (540, y + size * 0.98), label, 80, stroke=10)
 
 def card(img, cx, cy, w, h, s, sub, color, p, icon=None, big=False):
     if p <= 0:
@@ -436,11 +438,11 @@ def card(img, cx, cy, w, h, s, sub, color, p, icon=None, big=False):
     else:
         tx = cx
     avail = w - (190 if icon else 70)
-    text(d, (tx, cy - (34 if sub else 0)), s,
+    text(d, (tx, cy - (36 if sub else 0)), s,
          fit_size(s, 72 if big else 62, avail),
          fill=(255, 255, 255), stroke=2)
     if sub:
-        text(d, (tx, cy + 48), sub, fit_size(sub, 52, avail),
+        text(d, (tx, cy + 42), sub, fit_size(sub, 52, avail),
              fill=(255, 196, 0), stroke=2)
 
 def draw_icon(d, kind, cx, cy, r, color):
@@ -497,9 +499,10 @@ def red_flash(img, p):
 # ---------- scenes ----------
 def scene_hook(t):  # 0-4
     img = sky_ground(1250)
-    for i, fx in enumerate((90, 430, 770)):
-        big_flag(img, fx, 400, 340, "IL", t + i, 900)
     draw_army(img, "IL", t, bottom=1790, width=1560, advance=ease_out(t / 4))
+    # huge flags on long poles over the army, like the reference
+    for i, fx in enumerate((-20, 340, 700)):
+        big_flag(img, fx, 352, 375, "IL", t + i, 1060)
     pill_title(img)
     d = ImageDraw.Draw(img, "RGBA")
     if t > 0.7:  # breaking banner slams in
@@ -508,14 +511,14 @@ def scene_hook(t):  # 0-4
         d.rectangle([0, y - 62, W, y + 62], fill=(196, 18, 32, 245))
         if p > 0.5:
             text(d, (540, y), "عاجل: إعلان الحرب على سوريا", 68, stroke=3)
-    huge_number(img, 100000, "جندي إسرائيلي", y=1585)
+    huge_number(img, 100000, "جندي إسرائيلي", y=1495)
     return shake(img, 7 * clamp(1 - abs(t - 1.1) / 0.5), t)
 
 def scene_declare(t):  # 4-8 (t local)
     img = sky_ground(1050, dusk=0.25)
-    for i, fx in enumerate((60, 400, 740)):
-        big_flag(img, fx, 380, 340, "IL", t + i * 1.3, 820)
     draw_army(img, "IL", t, bottom=1650, width=1500, advance=ease_io(t / 4))
+    for i, fx in enumerate((-20, 340, 700)):
+        big_flag(img, fx, 348, 375, "IL", t + i * 1.3, 1000)
     # big tanks roll across foreground
     for i in range(2):
         x = lerp(-420, 1500, clamp((t - i * 1.1) / 3.4))
@@ -532,13 +535,13 @@ def scene_damascus(t):  # 20-24
     draw_army(img, "IL", t, cx=250, bottom=1230, width=560)
     draw_tank(img, "IL", 830, 1245, 330)
     # Syrian defenders foreground, big
-    for i, fx in enumerate((70, 740)):
-        big_flag(img, fx, 560, 320, "SY", t + i * 2, 820)
     draw_army(img, "SY", t, bottom=1810, width=1520, advance=ease_out(t / 4) * 0.5)
+    for i, fx in enumerate((0, 640)):
+        big_flag(img, fx, 470, 440, "SY", t + i * 2, 940)
     pill_title(img)
     day_pill(img, 7)
     banner(img, "القوات على أبواب دمشق!", (196, 18, 32), y=330, size=78)
-    huge_number(img, 124920, "جندي سوري مدافع", y=1600, size=150)
+    huge_number(img, 124920, "جندي سوري مدافع", y=1520, size=150)
     return img
 
 RULES = [("comment", "كل تعليق", "جندي مدافع", (46, 204, 113)),
@@ -550,29 +553,30 @@ RULES = [("comment", "كل تعليق", "جندي مدافع", (46, 204, 113)),
 def scene_build(t):  # 24-31 (7s)
     img = sky_ground(1180, dusk=0.35)
     damascus_skyline(img, 1120)
-    for i, fx in enumerate((50, 760)):
-        big_flag(img, fx, 500, 310, "SY", t + i * 1.7, 760)
     grow = ease_out(clamp(t / 8))
     draw_army(img, "SY", t, bottom=1740, width=lerp(900, 1560, grow))
+    for i, fx in enumerate((0, 640)):
+        big_flag(img, fx, 362, 440, "SY", t + i * 1.7, 980)
     pill_title(img)
     banner(img, "لكن جيش حماية سوريا يتجمع", (0, 122, 61), y=262, size=72)
     n = int(lerp(250, 124920, ease_out(clamp(t / 9))))
-    huge_number(img, n, "جندي مدافع", y=1355, size=140)
+    huge_number(img, n, "جندي مدافع", y=1315, size=140)
     # rule cards pop in sequence at bottom
     for i, (icon, a, b, col) in enumerate(RULES):
         p = clamp((t - 1.2 - i * 1.9) / 0.6)
         if p <= 0:
             continue
         cx = 290 if i % 2 == 0 else 790
-        cy = 1665 + (i // 2) * 0  # single row of two + comment wide on top handled below
+        # cards lifted clear of the bottom edge (pair bottom = 1835,
+        # 85px safe margin even at pop overshoot)
         if i == 0:
-            card(img, 540, 1648, 880, 168, a, b, col, p, icon, big=True)
+            card(img, 540, 1602, 880, 152, a, b, col, p, icon, big=True)
         elif i in (1, 2):
-            card(img, cx, 1796, 500, 132, a, b, col, p, icon)
+            card(img, cx, 1762, 500, 146, a, b, col, p, icon)
         else:
             # last two replace previous pair (slide)
             p2 = clamp((t - 1.2 - i * 1.9) / 0.6)
-            card(img, cx, 1796, 500, 132, a, b, col, p2, icon)
+            card(img, cx, 1762, 500, 146, a, b, col, p2, icon)
     return img
 
 KATAIB = [("كتيبة حلب", 18450), ("كتيبة حمص", 15920), ("كتيبة إدلب", 14780),
@@ -639,8 +643,8 @@ def scene_finale(t):  # 43-48 (5s)
     # face-off: IL left, SY right, both big rows
     draw_army(img, "IL", t, cx=255, bottom=1720, width=980)
     draw_army(img, "SY", t, cx=825, bottom=1720, width=980)
-    big_flag(img, 30, 470, 300, "IL", t, 700)
-    big_flag(img, 740, 470, 300, "SY", t + 2, 700)
+    big_flag(img, 0, 400, 430, "IL", t, 950)
+    big_flag(img, 650, 400, 430, "SY", t + 2, 950)
     d = ImageDraw.Draw(img, "RGBA")
     d.line([(540, 380), (540, 1500)], fill=(255, 255, 255, 200), width=6)
     pill_title(img)
@@ -660,17 +664,17 @@ def scene_finale(t):  # 43-48 (5s)
                 text(d, (cx, cy - 38), name, 64, stroke=2)
                 text(d, (cx, cy + 42), f"{int(pct * ease_out(clamp((t - 0.9 - i * 0.5) / 1.4)))} بالمئة",
                      58, fill=(255, 196, 0), stroke=2)
-        card(img, 540, 1835, 920, 130, "صوّت بالتعليقات", None,
+        card(img, 540, 1822, 920, 130, "صوّت بالتعليقات", None,
              (46, 204, 113), clamp((t - 1.8) / 0.5), "comment")
     else:
         p = pop(clamp((t - 2.6) / 0.5))
         banner(img, "هل يكفي جيشنا لحماية دمشق؟", (196, 18, 32), y=262, size=76)
         if p > 0.5:
-            huge_number(img, 124920, "ضد 100,000", y=1580, size=140)
-            text(d, (540, 1762), "الجزء الجاي: الأعداد الحقيقية والكتائب المتصدرة واسم القائد",
+            huge_number(img, 124920, "ضد 100,000", y=1500, size=140)
+            text(d, (540, 1712), "الجزء الجاي: الأعداد الحقيقية والكتائب المتصدرة واسم القائد",
                  fit_size("الجزء الجاي: الأعداد الحقيقية والكتائب المتصدرة واسم القائد", 54, 1000),
                  fill=(255, 196, 0), stroke=8)
-            card(img, 540, 1862, 940, 118, "علّق الآن وكن جزءاً من الجيش", None,
+            card(img, 540, 1838, 940, 118, "علّق الآن وكن جزءاً من الجيش", None,
                  (46, 204, 113), clamp((t - 3.2) / 0.5), "comment")
     return shake(img, 5 * clamp(1 - abs(t - 2.75) / 0.45), t)
 
@@ -759,7 +763,7 @@ def big_map(t, arrow_p=0.0, occupied=False, vote=False, zoom=0.0):
     text(d, (880, 1460), "العراق", 54, fill=(110, 92, 60), stroke=4,
          stroke_fill=(240, 230, 200))
     if occupied:
-        big_flag(img, qx + 90, qy - 300, 240, "IL", t, 300)
+        big_flag(img, qx + 150, qy - 360, 260, "IL", t, 360)
     pill_title(img)
     return img
 
@@ -792,7 +796,7 @@ def scene_quneitra_falls(t):  # 26-34
             d.rectangle([wx, wy, wx + 12, wy + 16], fill=(250, 214, 120, 210))
         x += bw + rng.uniform(4, 20)
     # big city sign
-    sx, sy = 660, 600
+    sx, sy = 705, 600
     d.rectangle([sx - 12, sy, sx + 12, sy + 380], fill=(80, 62, 44))
     sc = pop(clamp(t / 0.7))
     bw, bh = 560 * sc, 180 * sc
@@ -801,9 +805,9 @@ def scene_quneitra_falls(t):  # 26-34
     if sc > 0.6:
         text(d, (sx, sy - bh / 2), "القنيطرة", 104)
     # flag raised over the city (IL flag climbs the pole)
-    raise_p = ease_io(clamp((t - 2.2) / 2.6))
-    big_flag(img, 40, int(lerp(720, 320, raise_p)), 330, "IL", t, int(lerp(300, 700, raise_p)))
     draw_army(img, "IL", t, bottom=1820, width=1540, advance=ease_out(clamp(t / 6)) * 0.6)
+    raise_p = ease_io(clamp((t - 2.2) / 2.6))
+    big_flag(img, 10, int(lerp(700, 345, raise_p)), 405, "IL", t, int(lerp(340, 1020, raise_p)))
     draw_tank(img, "IL", 880, 1890, 640)
     pill_title(img)
     if t > 4.4:
@@ -815,7 +819,7 @@ def scene_quneitra_falls(t):  # 26-34
 def scene_next(t):  # 60-68 cliffhanger on big map
     img = big_map(t, arrow_p=1.0, occupied=True, vote=True)
     banner(img, "القنيطرة سقطت... مين التالي؟", (196, 18, 32), y=262, size=74)
-    card(img, 540, 1768, 960, 168, "درعا أم السويداء؟ اكتب توقعك",
+    card(img, 540, 1752, 960, 168, "درعا أم السويداء؟ اكتب توقعك",
          "واسم محافظتك بالتعليقات", (46, 204, 113), clamp(t / 0.8), "comment", big=True)
     return img
 
