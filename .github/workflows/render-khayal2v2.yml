@@ -32,7 +32,7 @@ jobs:
 
       - name: Render animation frames
         working-directory: khayal2v2
-        run: python3 render.py
+        run: python3 -u render.py
 
       - name: Mix audio
         working-directory: khayal2v2
