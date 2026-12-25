@@ -12,9 +12,22 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import arabic_reshaper
 from bidi.algorithm import get_display
 
-W, H, FPS, DUR = 1080, 1920, 30, 68.0
+W, H, FPS, DUR = 1080, 1920, 30, 73.0
 BASE = os.path.dirname(os.path.abspath(__file__))
 random.seed(7)
+
+
+def composite(img, src, dest=(0, 0)):
+    """alpha_composite with clipping. Newer Pillow on the GitHub runner
+    rejects negative dest coordinates (local Pillow 10.2 accepts them),
+    which killed run #1; crop the source to the visible region instead."""
+    x, y = int(dest[0]), int(dest[1])
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(img.width, x + src.width), min(img.height, y + src.height)
+    if x1 <= x0 or y1 <= y0:
+        return img
+    img.alpha_composite(src.crop((x0 - x, y0 - y, x1 - x, y1 - y)), (x0, y0))
+    return img
 
 # ---------- fonts ----------
 def _find_font(names):
@@ -195,7 +208,7 @@ def get_sprite(side, skin_i, beard, phase):
 def paste_soldier(img, side, cx, ground_y, height, variant, phase):
     sp = get_sprite(side, variant, variant % 3, phase)
     w = int(height * sp.width / sp.height)
-    img.alpha_composite(sp.resize((w, int(height)), Image.LANCZOS),
+    composite(img, sp.resize((w, int(height)), Image.LANCZOS),
                         (int(cx - w / 2), int(ground_y - height)))
 
 # ---------- army block (deep rows like the reference) ----------
@@ -224,13 +237,21 @@ def get_block(side, phase):
         BLOCKS[k] = army_block(side, phase)
     return BLOCKS[k]
 
+
+_RESIZED = {}
+def _resized_block(side, phase, w, h):
+    k = (side, phase, w // 24, h // 24)
+    if k not in _RESIZED:
+        _RESIZED[k] = get_block(side, phase).resize((w, h), Image.LANCZOS)
+    return _RESIZED[k]
+
 def draw_army(img, side, t, cx=540, bottom=1760, width=1500, advance=0.0):
     phase = int(t * 2.4) % 2
     blk = get_block(side, phase)
     w = int(width * (1 + advance * 0.16))
     h = int(w * blk.height / blk.width)
     bob = math.sin(t * 4.8) * 5
-    img.alpha_composite(blk.resize((w, h), Image.LANCZOS),
+    composite(img, _resized_block(side, phase, w, h),
                         (int(cx - w / 2), int(bottom - h + bob)))
 
 # ---------- tank ----------
@@ -266,7 +287,7 @@ def draw_tank(img, side, cx, ground_y, width, flip=False):
         TANKS[k] = tank(side, flip)
     sp = TANKS[k]
     h = int(width * sp.height / sp.width)
-    img.alpha_composite(sp.resize((int(width), h), Image.LANCZOS),
+    composite(img, sp.resize((int(width), h), Image.LANCZOS),
                         (int(cx - width / 2), int(ground_y - h)))
 
 # ---------- scenery ----------
@@ -461,7 +482,7 @@ def shake(img, amp, t):
         return img
     dx = int(math.sin(t * 47) * amp); dy = int(math.cos(t * 39) * amp * 0.7)
     out = Image.new("RGBA", (W, H), (0, 0, 0, 255))
-    out.alpha_composite(img, (dx, dy))
+    composite(out, img, (dx, dy))
     return out
 
 def red_flash(img, p):
@@ -469,7 +490,7 @@ def red_flash(img, p):
         return img
     ov = Image.new("RGBA", (W, H), (200, 20, 30, int(120 * p)))
     ov = ov.filter(ImageFilter.GaussianBlur(60))
-    img.alpha_composite(ov)
+    composite(img, ov)
     return img
 
 # ---------- scenes ----------
@@ -819,7 +840,7 @@ def frame(t):
     if t < 0.35 or t > DUR - 0.5:
         p = clamp(t / 0.35) if t < 0.35 else clamp((DUR - t) / 0.5)
         black = Image.new("RGBA", (W, H), (0, 0, 0, int(255 * (1 - p))))
-        img.alpha_composite(black)
+        composite(img, black)
     return img.convert("RGB")
 
 def main():
