@@ -18,8 +18,16 @@ for d in DUR:
 TOTAL=t+0.7
 print("starts",STARTS,"total",TOTAL,file=sys.stderr)
 
-FB=sorted(glob.glob("/usr/share/fonts/**/NotoSansArabic-ExtraBold.ttf",recursive=True))[0]
-FR=sorted(glob.glob("/usr/share/fonts/**/NotoSansArabic-Bold.ttf",recursive=True))[0]
+def _find_font(*names):
+    for name in names:
+        hits=sorted(glob.glob(f"/usr/share/fonts/**/{name}",recursive=True))
+        if hits: return hits[0]
+    raise FileNotFoundError(f"none of {names} found under /usr/share/fonts")
+# fonts-noto-core (GitHub runner) ships Bold/Regular only; ExtraBold is in
+# fonts-noto-extra, so fall back instead of crashing with IndexError.
+FB=_find_font("NotoSansArabic-ExtraBold.ttf","NotoSansArabic-Bold.ttf","NotoSansArabic-Regular.ttf")
+FR=_find_font("NotoSansArabic-Bold.ttf","NotoSansArabic-Regular.ttf","NotoSansArabic-ExtraBold.ttf")
+print("fonts:",FB,FR,file=sys.stderr)
 _cache={}
 def font(size,bold=True):
     k=(size,bold)
