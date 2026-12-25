@@ -1,0 +1,65 @@
+name: Render Khayal war simulation part 2 v2
+
+on:
+  push:
+    paths:
+      - "khayal2v2/**"
+      - ".github/workflows/render-khayal2v2.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          fc-list | grep -i "NotoSansArabic" | head -3 || true
+
+      - name: Install python deps
+        run: pip install --quiet pillow arabic-reshaper python-bidi edge-tts
+
+      - name: Voiceover segments
+        working-directory: khayal2v2
+        run: python3 tts.py
+
+      - name: Render animation frames
+        working-directory: khayal2v2
+        run: python3 render.py
+
+      - name: Mix audio
+        working-directory: khayal2v2
+        run: python3 mix.py
+
+      - name: Contact sheet
+        working-directory: khayal2v2
+        run: |
+          ffmpeg -y -loglevel error -i khayal2v2-final.mp4 \
+            -vf "fps=1/6.1,scale=270:480,tile=4x3" -frames:v 1 contact.jpg
+          ffprobe -v error -show_entries format=duration,size \
+            -show_entries stream=codec_type,width,height,r_frame_rate \
+            -of default=noprint_wrappers=1 khayal2v2-final.mp4
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: khayal2v2
+          path: |
+            khayal2v2/khayal2v2-final.mp4
+            khayal2v2/contact.jpg
+
+      - name: Publish release for download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "khayal2v2-${{ github.run_number }}" \
+            khayal2v2/khayal2v2-final.mp4 khayal2v2/contact.jpg \
+            --title "Khayal war simulation part 2 v2 (run ${{ github.run_number }})" \
+            --notes "Programmed map/army simulation sample for owner review. Not published to any social platform."
