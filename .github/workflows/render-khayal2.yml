@@ -1,0 +1,54 @@
+name: Render Khayal war simulation part 2
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'khayal2/**'
+      - '.github/workflows/render-khayal2.yml'
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install ffmpeg and Arabic fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          fc-list | grep -i "NotoSansArabic-ExtraBold" | head -2
+      - name: Install Python tools
+        run: pip install -q pillow edge-tts
+      - name: Decode music bed
+        run: base64 -d khayal2/music.b64 > khayal2/music.mp3
+      - name: Generate Arabic voiceover (Hamed)
+        run: python3 khayal2/tts.py
+      - name: Render map animation frames
+        run: python3 khayal2/render.py
+      - name: Mix narration and music
+        run: python3 khayal2/mix.py
+      - name: Probe and contact sheet
+        run: |
+          ffprobe -v error -show_entries stream=codec_name,width,height -show_entries format=duration,size -of default=noprint_wrappers=1 khayal2/khayal2-final.mp4 | tee khayal2/ffprobe.txt
+          ffmpeg -y -loglevel error -i khayal2/khayal2-final.mp4 -vf "fps=1/6,scale=270:480,tile=5x2" -frames:v 1 khayal2/contact-sheet.jpg
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: khayal2-part2
+          path: |
+            khayal2/khayal2-final.mp4
+            khayal2/contact-sheet.jpg
+            khayal2/ffprobe.txt
+          retention-days: 14
+      - name: Publish release asset for download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "khayal2-${{ github.run_number }}" \
+            khayal2/khayal2-final.mp4 khayal2/contact-sheet.jpg khayal2/ffprobe.txt \
+            --title "Khayal war simulation part 2 (run ${{ github.run_number }})" \
+            --notes "Vertical cartoon map simulation sample for owner review. Not published to social media."
