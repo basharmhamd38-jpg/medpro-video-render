@@ -77,8 +77,9 @@ def clamp(v, a=0.0, b=1.0): return max(a, min(b, v))
 def ease_out(p): return 1 - (1 - clamp(p)) ** 3
 def ease_io(p):
     p = clamp(p); return p * p * (3 - 2 * p)
-def pop(p):  # overshoot
-    p = clamp(p); return 1 + 2.2 * (p - 1) ** 3 + 1.2 * (p - 1) ** 2 if p < 1 else 1.0
+def pop(p):  # overshoot; floor avoids float-epsilon negative size at p=0
+    p = clamp(p)
+    return max(0.02, 1 + 2.2 * (p - 1) ** 3 + 1.2 * (p - 1) ** 2) if p < 1 else 1.0
 def lerp(a, b, p): return a + (b - a) * p
 
 def vgrad(w, h, top, bottom):
