@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-core
-          fc-list | grep -i "NotoSansArabic-ExtraBold" | head -2
+          fc-list | grep -i "NotoSansArabic-Bold" | head -2 || true
       - name: Install Python tools
         run: pip install -q pillow edge-tts
       - name: Decode music bed
